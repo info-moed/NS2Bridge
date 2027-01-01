@@ -36,7 +36,7 @@ final class MotionAndGameCubeTests: XCTestCase {
         let s = ControllerState(report: r)
         XCTAssertEqual(s?.buttons, [.a, .zr, .home, .dpadUp, .zl, .gl])
         XCTAssertEqual(s?.left, Stick(x: 2048, y: 2048))
-        XCTAssertEqual(s?.millivolts, 3900)
+        XCTAssertEqual(s?.millivolts, 4345)                                  // raw 3900 on the cell scale
         XCTAssertEqual(ControllerInput.parse(r, kind: .switch2Pro)?.pressed, ["A", "ZR", "HOME", "↑", "ZL", "GL"])
     }
 
@@ -64,16 +64,24 @@ final class MotionAndGameCubeTests: XCTestCase {
     func testMotionDecoderClockDetection() {
         // Microsecond IMU clock: 4000 ticks per 4 ms → SDL's 34.8 rad/s range.
         let us = MotionDecoder()
-        for i in 0..<200 { _ = us.decode(report05(ticks: 1_000 + UInt32(i) * 4_000), hostNanos: UInt64(i) * 4_000_000) }
+        for i in 0..<1200 { _ = us.decode(report05(ticks: 1_000 + UInt32(i) * 4_000), hostNanos: UInt64(i) * 4_000_000) }
         XCTAssertTrue(us.clockChecked)
         XCTAssertEqual(us.gyroRangeRadPerSec, 34.8)
         XCTAssertEqual(us.ticksPerSecond, 1_000_000)
         // Some other clock rate → SDL's 40.0 rad/s range and timestamps rescaled to µs.
         let other = MotionDecoder()
-        for i in 0..<200 { _ = other.decode(report05(ticks: 1_000 + UInt32(i) * 1_000), hostNanos: UInt64(i) * 4_000_000) }
+        for i in 0..<1200 { _ = other.decode(report05(ticks: 1_000 + UInt32(i) * 1_000), hostNanos: UInt64(i) * 4_000_000) }
         XCTAssertTrue(other.clockChecked)
         XCTAssertEqual(other.gyroRangeRadPerSec, 40.0)
         XCTAssertEqual(other.ticksPerSecond, 250_000, accuracy: 1)
+    }
+
+    func testGyroScaleSurvivesAStall() {
+        // Reports leave every 4 ms; the main thread is busy for 300 ms right where the clock used to be checked.
+        let d = MotionDecoder()
+        for i in 0..<1500 { let ms = i * 4; _ = d.decode(report05(ticks: 1_000 + UInt32(ms) * 1_000), hostNanos: UInt64((300..<600).contains(ms) ? 600 : ms) * 1_000_000) }
+        XCTAssertTrue(d.clockChecked)
+        XCTAssertEqual(d.gyroRangeRadPerSec, 34.8)
     }
 
     func testMotionTimestampSurvivesWrap() throws {
@@ -164,10 +172,11 @@ final class MotionAndGameCubeTests: XCTestCase {
 
     func testSDLMappings() {
         let all = SDLMapping.allLines().split(separator: "\n")
-        XCTAssertEqual(all.count, 3)
+        XCTAssertEqual(all.count, 5)
         XCTAssertTrue(all[0].hasPrefix(SDLMapping.macGUID))
         XCTAssertTrue(all[1].hasPrefix("030000007e0500006920000000000000,"))
         XCTAssertTrue(all[2].hasPrefix("030000007e0500007320000000000000,Nintendo GameCube Controller,"))
+        XCTAssertEqual(all.filter { $0.contains("Pro Controller") && $0.hasSuffix(",face:abxy,") }.count, 3)     // both USB lines, Bluetooth
         // Every GameCube raw input used once; by-position and by-label layouts differ only in B and X.
         let gc = SDLMapping.gameCubeLine(layout: .positions)
         XCTAssertTrue(gc.contains("a:b1,b:b3,x:b0,y:b2"))
@@ -181,7 +190,7 @@ final class MotionAndGameCubeTests: XCTestCase {
     func testDSUMessageFraming() {
         let m = DSUServer.message(DSUServer.msgVersion, DSUServer.le16(1001) + [0, 0], serverID: 0x11223344)
         XCTAssertEqual(Array(m[0..<4]), Array("DSUS".utf8))
-        XCTAssertEqual(DSUServer.u32(m, 12), 0x11223344)
+        XCTAssertEqual(Report05.u32(m, 12), 0x11223344)
         XCTAssertEqual(Int(m[6]) | Int(m[7]) << 8, m.count - 16)
         XCTAssertTrue(DSUServer.checkCRC(m))
         var bad = m; bad[20] ^= 1
@@ -199,7 +208,7 @@ final class MotionAndGameCubeTests: XCTestCase {
         XCTAssertEqual(d.count, 80)                          // Dolphin's PadDataResponse minus header + type
         XCTAssertEqual(Array(d[0...3]), [2, 0x02, 0x02, 0x01])  // slot, connected, full gyro, USB
         XCTAssertEqual(d[11], 1)                             // active
-        XCTAssertEqual(DSUServer.u32(d, 12), 9)
+        XCTAssertEqual(Report05.u32(d, 12), 9)
         XCTAssertEqual(d[16], 0x80 | 0x08)                   // D-left, Options
         XCTAssertEqual(d[17], 0x40)                          // Cross; R2 at half travel isn't "pressed" (> 0.5)
         XCTAssertEqual(d[18], 1)                             // PS / Home
@@ -208,15 +217,15 @@ final class MotionAndGameCubeTests: XCTestCase {
         XCTAssertEqual(d[24], 255)                           // D-left analog
         XCTAssertEqual(d[29], 255)                           // Cross analog
         XCTAssertEqual(d[34], 128)                           // R2 analog 0.5
-        func f(_ o: Int) -> Float { Float(bitPattern: DSUServer.u32(d, o)) }
-        XCTAssertEqual(DSUServer.u32(d, 48), 0x0102)         // timestamp (low word)
+        func f(_ o: Int) -> Float { Float(bitPattern: Report05.u32(d, o)) }
+        XCTAssertEqual(Report05.u32(d, 48), 0x0102)          // timestamp (low word)
         XCTAssertEqual(f(56), 0); XCTAssertEqual(f(60), -1); XCTAssertEqual(f(64), 0)    // accel: sign flipped
         XCTAssertEqual(f(68), 10); XCTAssertEqual(f(72), -20); XCTAssertEqual(f(76), -30) // pitch, −yaw, −roll
     }
 
     func testDSUServerRoundTrip() throws {
         let server = DSUServer()
-        let port: UInt16 = 36_760
+        let port = UInt16.random(in: 30_000...48_000)      // two test runs at once must not meet
         try server.start(port: port)
         defer { server.stop() }
 
@@ -254,7 +263,7 @@ final class MotionAndGameCubeTests: XCTestCase {
         let v = receive()
         XCTAssertEqual(v.count, 24)                          // version + 2 padding bytes (Dolphin's VersionResponse)
         XCTAssertTrue(DSUServer.checkCRC(v))
-        XCTAssertEqual(DSUServer.u32(v, 16), DSUServer.msgVersion)
+        XCTAssertEqual(Report05.u32(v, 16), DSUServer.msgVersion)
         XCTAssertEqual(Int(v[20]) | Int(v[21]) << 8, 1001)
 
         var pad = DSUServer.Pad(); pad.north = true
@@ -271,7 +280,7 @@ final class MotionAndGameCubeTests: XCTestCase {
         let d = receive()
         XCTAssertEqual(d.count, 100)
         XCTAssertTrue(DSUServer.checkCRC(d))
-        XCTAssertEqual(DSUServer.u32(d, 16), DSUServer.msgPadData)
+        XCTAssertEqual(Report05.u32(d, 16), DSUServer.msgPadData)
         XCTAssertEqual(d[20 + 17], 0x10)                     // triangle (north)
         server.update(slot: 1, pad: pad)                     // not subscribed: nothing sent
         XCTAssertTrue(receive().isEmpty)
@@ -329,6 +338,13 @@ final class MotionAndGameCubeTests: XCTestCase {
         XCTAssertEqual(check(hostile).n64DriverInSDL, true)
         XCTAssertEqual(check(harmless).changesControllerDrivers, false, "PS4/PS5 rumble hints don't touch the N64")
         XCTAssertEqual(check(oldSDL).n64DriverInSDL, false)
+
+        // No rumble calls: the helper still brings Bluetooth controllers, where macOS lets it load.
+        var quiet = check(harmless)
+        XCTAssertTrue(quiet.needsHelperWithoutRumble)
+        quiet.hardenedRuntime = true; XCTAssertFalse(quiet.needsHelperWithoutRumble)
+        quiet.dyldEnvAllowed = true; quiet.libraryValidationDisabled = true; XCTAssertTrue(quiet.needsHelperWithoutRumble)
+        XCTAssertFalse(GameAnalysis(verdict: .noRumbleCalls).needsHelperWithoutRumble, "no SDL in it")
     }
 
     // MARK: Trigger test
@@ -469,6 +485,7 @@ final class MotionAndGameCubeTests: XCTestCase {
         store.assign(changed.id, to: "gameCube-AAAA")
         store.delete(changed.id)
         XCTAssertEqual(store.profile(for: .gameCube, device: "gameCube-AAAA").id, def.id, "deleted profile: back to default")
+        XCTAssertFalse(store.ensureDeviceProfile(device: "gameCube-AAAA", kind: .gameCube, tag: "#AAAA"), "not brought back while it is connected")
         // Stores saved by 1.0 (no "assigned") still decode
         let old = try JSONEncoder().encode(ProfileStore())
         var json = try XCTUnwrap(JSONSerialization.jsonObject(with: old) as? [String: Any])

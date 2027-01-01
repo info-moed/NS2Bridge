@@ -13,6 +13,14 @@ struct HapticsPane: View {
         }
     }
 
+    private var soundStatus: String {
+        switch model.gameSoundHeard {
+        case nil: return "Starts when a game from the Games tab plays sound."
+        case true?: return "Listening to the game."
+        case false?: return "No sound from the game so far. If you can hear it, allow NS2 Bridge in System Settings → Privacy & Security → Screen & System Audio Recording."
+        }
+    }
+
     var body: some View {
         @Bindable var model = model
         VStack(alignment: .leading, spacing: 20) {
@@ -29,11 +37,30 @@ struct HapticsPane: View {
                         Text("\(Int((model.hapticsIntensity * 100).rounded()))%").monospacedDigit().frame(width: 44, alignment: .trailing)
                     }
                     .disabled(!model.hapticsEnabled)
-                    Text("Scales every vibration sent to this controller type, including game rumble.")
+                    Text("Scales every vibration sent to this controller, including game rumble.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 .padding(6)
             }
+
+            GroupBox {
+                VStack(alignment: .leading, spacing: 10) {
+                    Toggle(isOn: $model.soundEnabled) { Text("Feel the game's sound").font(.headline) }
+                    HStack {
+                        Text("Strength")
+                        Slider(value: $model.soundIntensity, in: 0.1...1)
+                        Text("\(Int((model.soundIntensity * 100).rounded()))%").monospacedDigit().frame(width: 44, alignment: .trailing)
+                    }
+                    .disabled(!model.soundEnabled)
+                    Text("Adds vibration made from the game's sound, such as hits and explosions, on top of the game's own. Works in every game in the Games tab, also in those without rumble. NS2 Bridge listens to that game only, while it runs, and keeps nothing. macOS asks for permission.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    if model.soundEnabled {
+                        Text(soundStatus).font(.caption).foregroundStyle(model.gameSoundHeard == false ? .orange : .secondary)
+                    }
+                }
+                .padding(6)
+            }
+            .disabled(!model.hapticsEnabled)
 
             VStack(alignment: .leading, spacing: 10) {
                 Text("Test effects").font(.headline)
@@ -60,7 +87,7 @@ struct HapticsPane: View {
                         Spacer()
                         Button("Stop") { model.stopHaptics() }
                     }
-                    Text("Each motor plays two bands at once — a deep low band and a sharper high band. Drag a strength slider to feel it continuously.")
+                    Text((model.selectedKind == .gameCube ? "" : "Each motor plays two bands at once — a deep low band and a sharper high band. ") + "Drag a strength slider to feel it continuously.")
                         .font(.caption).foregroundStyle(.secondary)
                     slider("Low band", $model.testLow, 0...1, "\(Int((model.testLow * 100).rounded()))%")
                     slider("High band", $model.testHigh, 0...1, "\(Int((model.testHigh * 100).rounded()))%")
@@ -73,7 +100,7 @@ struct HapticsPane: View {
                         }
                         slider("Low pitch", $model.testLowFreq, 0...1023, String(format: "0x%03X", Int(model.testLowFreq)))
                         slider("High pitch", $model.testHighFreq, 0...1023, String(format: "0x%03X", Int(model.testHighFreq)))
-                        Text("Raw 10-bit pitch codes: nobody has published how they map to Hz yet. Defaults (0x112 / 0x187) are what SDL and Linux use. Strength is capped at a safe level no matter what.")
+                        Text("Raw 10-bit pitch codes: 96 steps per octave, 0x14D is 110 Hz. The defaults (0x112 / 0x187), which SDL and Linux use too, are about 72 and 167 Hz. Strength is capped at a safe level no matter what.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }

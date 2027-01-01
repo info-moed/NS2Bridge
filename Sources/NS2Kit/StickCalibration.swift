@@ -33,25 +33,15 @@ public struct StickCalibration: Codable, Equatable, Sendable {
         self.x = x; self.y = y; self.deadzone = deadzone
     }
 
-    /// Raw stick → calibrated, for a stick with an octagonal gate (N64): the diagonals keep their
-    /// real reach (~0.81 on each axis) instead of being squashed onto a circle; each axis clamps to ±1.
+    /// Raw stick → calibrated (-1…1, -1…1), +y = up. A round gate ends at the circle; an octagonal one (N64)
+    /// keeps the diagonals' real reach (~0.81 on each axis), each axis clamped to ±1.
     public func apply(_ s: Stick, octagonal: Bool) -> (x: Double, y: Double) {
-        guard octagonal else { return apply(s) }
         let nx = x.normalize(s.x), ny = y.normalize(s.y)
         let mag = (nx * nx + ny * ny).squareRoot()
         guard mag > deadzone, mag > 0 else { return (0, 0) }
-        let k = ((mag - deadzone) / (1 - deadzone)) / mag
+        let reach = (mag - deadzone) / (1 - deadzone)
+        let k = (octagonal ? reach : Swift.min(1, reach)) / mag
         return (Swift.max(-1, Swift.min(1, nx * k)), Swift.max(-1, Swift.min(1, ny * k)))
-    }
-
-    /// Raw stick → calibrated (-1…1, -1…1). +y = up.
-    public func apply(_ s: Stick) -> (x: Double, y: Double) {
-        var nx = x.normalize(s.x), ny = y.normalize(s.y)
-        let mag = (nx * nx + ny * ny).squareRoot()
-        guard mag > deadzone, mag > 0 else { return (0, 0) }
-        let k = Swift.min(1, (mag - deadzone) / (1 - deadzone)) / mag
-        nx *= k; ny *= k
-        return (nx, ny)
     }
 }
 

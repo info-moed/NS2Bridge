@@ -10,8 +10,6 @@ struct IntroAnimation: View {
     @State private var start = Date()
     @State private var skipAt: Date?
 
-    static let duration = 2.9
-
     var body: some View {
         TimelineView(.animation) { timeline in
             let t = timeline.date.timeIntervalSince(start)
@@ -197,7 +195,7 @@ enum IntroRenderer {
             let p = min(1, max(0, (t - v.delay) / (v.title ? 0.5 : 0.75)))
             guard p > 0 else { continue }
             let e = easeOutBack(p)
-            var x = v.x + v.scatter.x * (1 - e), y = v.y + v.scatter.y * (1 - e), z = v.z + v.scatter.z * (1 - e)
+            let x = v.x + v.scatter.x * (1 - e), y = v.y + v.scatter.y * (1 - e), z = v.z + v.scatter.z * (1 - e)
             let (cy, sy, cp, sp) = v.title ? titleCam : cam
             let origin = v.title ? titleCenter : center
             let x1 = x * cy + z * sy, z1 = -x * sy + z * cy

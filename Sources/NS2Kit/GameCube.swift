@@ -120,7 +120,7 @@ extension HapticsEngine {
     public static func gameCube(send: @escaping ([UInt8]) -> Void) -> HapticsEngine {
         let lock = NSLock()
         var motor = GameCubeRumble()
-        return HapticsEngine(interval: .milliseconds(4), send: send) { l, r, counter, _ in
+        return HapticsEngine(interval: .milliseconds(4), send: send) { l, r, counter in
             lock.withLock { motor.report(level: max(l.peak, r.peak), counter: counter) }
         }
     }
@@ -148,10 +148,18 @@ extension SDLMapping {
             "platform:Mac OS X"]).joined(separator: ",") + ","
     }
 
+    /// The helper's virtual gamepad for a Pro Controller 2 on Bluetooth: SDL's own mapping plus `face:` (see `line`).
+    static let bluetoothProLine = "ff0000007e0500006920000000007601,Nintendo Switch 2 Pro Controller,a:b0,b:b1,x:b2,y:b3,"
+        + "back:b4,guide:b5,start:b6,leftstick:b7,rightstick:b8,leftshoulder:b9,rightshoulder:b10,"
+        + "dpup:b11,dpdown:b12,dpleft:b13,dpright:b14,misc1:b15,paddle1:b16,paddle2:b17,"
+        + "leftx:a0,lefty:a1,rightx:a2,righty:a3,lefttrigger:a4,righttrigger:a5,platform:Mac OS X,face:abxy,"
+
     /// Everything NS2 Bridge hands to SDL, one mapping per line: the Pro Controller 2 (exact GUID, plus
-    /// a firmware-independent copy) and the GameCube controller.
+    /// a firmware-independent copy, plus Bluetooth) and the GameCube controller. SDL 3.4+ exchanges B and X in a
+    /// GameCube line unless it names this hint; SDL2 skips a line that names it, so both are there.
     public static func allLines(layout: Layout = .positions) -> String {
-        [line(layout: layout), line(guid: proAnyFirmwareGUID, layout: layout), gameCubeLine(layout: layout)]
+        [line(layout: layout), line(guid: proAnyFirmwareGUID, layout: layout), gameCubeLine(layout: layout),
+         gameCubeLine(layout: layout) + "hint:!SDL_GAMECONTROLLER_USE_GAMECUBE_LABELS:=1,", bluetoothProLine]
             .joined(separator: "\n")
     }
 }

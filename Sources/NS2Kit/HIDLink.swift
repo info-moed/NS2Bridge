@@ -29,8 +29,6 @@ public final class HIDLink {
 
     /// The most recently attached device (single-device convenience).
     public var device: IOHIDDevice? { devices.values.first?.device }
-    public var productID: Int { devices.values.first?.info.productID ?? 0 }
-    public var attached: [HIDDeviceInfo] { devices.values.map(\.info) }
 
     private final class Entry {
         let device: IOHIDDevice
@@ -43,6 +41,7 @@ public final class HIDLink {
 
     private let manager: IOHIDManager
     private var devices: [UInt64: Entry] = [:]
+    private let lock = NSLock()                 // devices: written on the main thread, read by the vibration queues
 
     /// `productIDs`: Nintendo product IDs to match (default: the Switch 2 family).
     public init(productIDs: [Int] = Array(NS2Device.names.keys)) {
@@ -72,7 +71,7 @@ public final class HIDLink {
         IOHIDManagerRegisterDeviceRemovalCallback(manager, { ctx, _, _, dev in
             Unmanaged<HIDLink>.fromOpaque(ctx!).takeUnretainedValue().detach(dev)
         }, ctx)
-        IOHIDManagerScheduleWithRunLoop(manager, runLoop, CFRunLoopMode.defaultMode.rawValue)
+        IOHIDManagerScheduleWithRunLoop(manager, runLoop, CFRunLoopMode.commonModes.rawValue)
         let r = IOHIDManagerOpen(manager, IOOptionBits(kIOHIDOptionsTypeNone))
         guard r == kIOReturnSuccess else {
             throw NS2Error.open(String(format: "IOHIDManagerOpen 0x%08X (Input Monitoring: %@)", r, HIDLink.accessStatus))
@@ -100,7 +99,7 @@ public final class HIDLink {
             serial: (IOHIDDeviceGetProperty(dev, kIOHIDSerialNumberKey as CFString) as? String) ?? "",
             transport: (IOHIDDeviceGetProperty(dev, kIOHIDTransportKey as CFString) as? String) ?? "USB")
         let entry = Entry(device: dev, info: info, link: self)
-        devices[id] = entry
+        lock.withLock { devices[id] = entry }
         let ctx = Unmanaged.passUnretained(entry).toOpaque()
         IOHIDDeviceRegisterInputReportWithTimeStampCallback(dev, entry.buffer, 128, { ctx, _, _, _, reportID, report, length, ts in
             let entry = Unmanaged<Entry>.fromOpaque(ctx!).takeUnretainedValue()
@@ -125,7 +124,7 @@ public final class HIDLink {
     }
 
     private func remove(_ entry: Entry) {
-        guard devices.removeValue(forKey: entry.info.id) != nil else { return }
+        guard lock.withLock({ devices.removeValue(forKey: entry.info.id) }) != nil else { return }
         onDevice?(false, entry.info.productID)
         onDeviceChange?(false, entry.info)
     }
@@ -153,7 +152,7 @@ public final class HIDLink {
     /// Send an output report to a specific device.
     @discardableResult
     public func sendOutput(_ bytes: [UInt8], to id: UInt64) -> IOReturn {
-        guard let entry = devices[id], let rid = bytes.first else { return kIOReturnNotAttached }
+        guard let entry = lock.withLock({ devices[id] }), let rid = bytes.first else { return kIOReturnNotAttached }
         return bytes.withUnsafeBufferPointer {
             IOHIDDeviceSetReport(entry.device, kIOHIDReportTypeOutput, CFIndex(rid), $0.baseAddress!, $0.count)
         }

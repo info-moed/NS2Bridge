@@ -32,7 +32,7 @@ told about updates. Reopen it any time from **Setup → Show the welcome guide a
 ## 3. Connect a controller
 
 - **USB:** plug the controller in with a USB-C **data** cable (charge-only cables don't work). It's ready in about a
-  second: a colored pill appears in the menu bar with its player number, and its player lights turn on.
+  second: a pill in the player's color appears in the menu bar, and the controller's player lights turn on.
 - **Bluetooth:** see [Bluetooth](bluetooth.md). The NSO N64 controller pairs in macOS's Bluetooth settings; the
   Switch 2 Pro and GameCube controllers connect through NS2 Bridge's **Wireless** tab.
 

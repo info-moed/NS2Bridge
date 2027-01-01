@@ -34,8 +34,8 @@ struct ControllerPane: View {
                 case .switch2Pro:
                     ControllerDrawing(
                         buttons: model.proState?.buttons ?? [],
-                        left: model.proState.map { model.calibration(0).apply($0.left) } ?? (x: 0, y: 0),
-                        right: model.proState.map { model.calibration(1).apply($0.right) } ?? (x: 0, y: 0)
+                        left: model.proState.map { model.calibration(0).apply($0.left, octagonal: false) } ?? (x: 0, y: 0),
+                        right: model.proState.map { model.calibration(1).apply($0.right, octagonal: false) } ?? (x: 0, y: 0)
                     )
                     .frame(width: 560, height: 340)
                 case .n64:

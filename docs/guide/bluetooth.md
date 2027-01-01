@@ -1,7 +1,7 @@
 ---
 title: Bluetooth
 parent: User guide
-nav_order: 8
+nav_order: 9
 ---
 
 # Bluetooth
@@ -18,8 +18,8 @@ nav_order: 8
 | **NSO N64** | Classic Bluetooth, paired by macOS. Unplug the cable, hold the small **SYNC** button until the lights sweep, then click **Connect** next to "N64 Controller" in Bluetooth settings. Afterwards, any button reconnects it. |
 | **Switch 2 Pro**, **NSO GameCube** | Bluetooth LE, connected by NS2 Bridge (not Bluetooth settings). Unplug the cable, click **Wireless → Connect wirelessly**, then hold the small **SYNC** button on the controller. Connects in about 10 seconds. |
 
-NS2 Bridge doesn't do Nintendo's own pairing, so after a Switch 2 controller sleeps, reconnect it with **Connect**
-and SYNC again. One Switch 2 controller can be connected over Bluetooth at a time.
+NS2 Bridge doesn't do Nintendo's own pairing, so after a Switch 2 controller sleeps, hold SYNC again (after **Turn
+off**, click **Connect wirelessly** first). One Switch 2 controller can be connected over Bluetooth at a time.
 
 ## Speed
 

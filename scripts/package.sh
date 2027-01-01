@@ -12,9 +12,8 @@ rm -rf .build build dist
 
 echo "==> Running tests"
 swift test
-
-echo "==> Rendering icon"
-swift scripts/make-icon.swift "$PWD"
+./scripts/helper-test.sh
+./scripts/link-test.sh
 
 echo "==> Building app"
 ./scripts/build-app.sh

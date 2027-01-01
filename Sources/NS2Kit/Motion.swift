@@ -37,27 +37,30 @@ public enum Report05 {
 
     /// 0x05 button bits → the 0x09 bit order `ProButtons` uses.
     /// byte 5: Y X B A SR SL R ZR · byte 6: − + RS LS Home Capture C · byte 7: ↓ ↑ → ← SR SL L ZL · byte 8: GR GL
+    static let buttons: [(Int, UInt8, ProButtons)] = [
+        (5, 0x01, .y), (5, 0x02, .x), (5, 0x04, .b), (5, 0x08, .a), (5, 0x40, .r), (5, 0x80, .zr),
+        (6, 0x01, .minus), (6, 0x02, .plus), (6, 0x04, .rightStick), (6, 0x08, .leftStick),
+        (6, 0x10, .home), (6, 0x20, .capture), (6, 0x40, .c),
+        (7, 0x01, .dpadDown), (7, 0x02, .dpadUp), (7, 0x04, .dpadRight), (7, 0x08, .dpadLeft),
+        (7, 0x40, .l), (7, 0x80, .zl),
+        (8, 0x01, .gr), (8, 0x02, .gl),
+    ]
+
     public static func proButtons(_ r: [UInt8]) -> ProButtons {
         guard r.count >= 9 else { return [] }
-        let table: [(Int, UInt8, ProButtons)] = [
-            (5, 0x01, .y), (5, 0x02, .x), (5, 0x04, .b), (5, 0x08, .a), (5, 0x40, .r), (5, 0x80, .zr),
-            (6, 0x01, .minus), (6, 0x02, .plus), (6, 0x04, .rightStick), (6, 0x08, .leftStick),
-            (6, 0x10, .home), (6, 0x20, .capture), (6, 0x40, .c),
-            (7, 0x01, .dpadDown), (7, 0x02, .dpadUp), (7, 0x04, .dpadRight), (7, 0x08, .dpadLeft),
-            (7, 0x40, .l), (7, 0x80, .zl),
-            (8, 0x01, .gr), (8, 0x02, .gl),
-        ]
         var b: ProButtons = []
-        for (byte, mask, button) in table where r[byte] & mask != 0 { b.insert(button) }
+        for (byte, mask, button) in buttons where r[byte] & mask != 0 { b.insert(button) }
         return b
     }
 
-    /// Battery voltage the controller reports in every 0x05 report (mV), if plausible.
-    public static func millivolts(_ r: [UInt8]) -> Int? {
-        guard r.count >= 34 else { return nil }
-        let mv = Int(r[32]) | Int(r[33]) << 8
+    /// Battery voltage (mV), if plausible: bytes 32–33 here, 8–9 in a 0x0B reply. The controller's own numbers end every
+    /// charge at 3734 and don't fit a cell; this line does (fitted to one Pro's 48 h discharge), so full = 4200.
+    public static func millivolts(_ r: [UInt8], at o: Int = 32) -> Int? {
+        guard r.count >= o + 2 else { return nil }
+        let mv = cellMillivolts(Int(r[o]) | Int(r[o + 1]) << 8)
         return (2500...4600).contains(mv) ? mv : nil
     }
+    static func cellMillivolts(_ raw: Int) -> Int { raw * 7 / 8 + 933 }
 
     static func i16(_ r: [UInt8], _ o: Int) -> Double { Double(Int16(bitPattern: UInt16(r[o]) | UInt16(r[o + 1]) << 8)) }
     static func u32(_ r: [UInt8], _ o: Int) -> UInt32 {
@@ -78,8 +81,6 @@ extension ControllerState {
         buttons = Report05.proButtons(r)
         left = ControllerState.stick(r, 11)
         right = ControllerState.stick(r, 14)
-        motionLength = 0
-        motion = []
     }
 }
 
@@ -135,7 +136,7 @@ public final class MotionDecoder {
         guard !clockChecked else { return }
         samples += 1
         if samples == 5 { reference = (ticks, host); return }
-        guard let ref = reference, host > ref.host, host - ref.host >= 400_000_000, ticks > ref.ticks else { return }
+        guard let ref = reference, host > ref.host, host - ref.host >= 4_000_000_000, ticks > ref.ticks else { return }
         let rate = Double(ticks - ref.ticks) / (Double(host - ref.host) / 1e9)
         if abs(rate - 1_000_000) <= 100_000 {
             ticksPerSecond = 1_000_000

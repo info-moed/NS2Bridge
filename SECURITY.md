@@ -19,10 +19,11 @@ NS2 Bridge runs locally and has no accounts or telemetry. The parts that matter 
 | Area | What to look at |
 |---|---|
 | **Game helper** (`Hooks/ns2rumble.c`) | Loaded into games launched from NS2 Bridge (`DYLD_INSERT_LIBRARIES`) or installed into a game's SDL library. Parses packets from the loopback stream. |
-| **Game installer** (`Sources/NS2Kit/GameInstaller.swift`, `MachOPatcher.swift`) | Modifies and re-signs a game's SDL library (with a backup) when the user asks. |
-| **Loopback sockets** | `127.0.0.1:26761` (rumble and driver reports from games; Bluetooth controller state back to each game's helper on a port the helper picks) and `127.0.0.1:26760` (DSU server for emulators). Not reachable from other computers, but any program on the Mac can talk to them. |
+| **Game installer** (`Sources/NS2Kit/GameInstaller.swift`, `MachOPatcher.swift`) | Modifies and re-signs a game's SDL library (with a backup) when the user asks. If macOS would refuse the changed library, the game's main program is re-signed too, without the hardened runtime; removing the helper restores it. |
+| **Switch games** (`Sources/NS2Kit/SwitchGames.swift`) | Edits a marked block in each Switch game's settings file (`env.txt`), which loads a copy of the helper into the game. |
+| **Loopback sockets** | `127.0.0.1:26761` (rumble and driver reports from games; controller state back to each game's helper on a port the helper picks: Bluetooth controllers for SDL games, every controller for Switch games) and `127.0.0.1:26760` (DSU server for emulators). Not reachable from other computers, but any program on the Mac can talk to them. |
+| **The game's sound** (`Sources/NS2Kit/GameSound.swift`) | Opt-in. Listens to the running games of the Games list, and to processes whose helper reports to port 26761, and turns their sound into vibration in memory; stores and sends nothing. A program on the Mac could name another app's process there: that app's sound would then move the controller, nothing more. |
 | **Force-feedback plug-in** (`Hooks/NS2FF/`) | Registered on connected controllers; loaded into games by macOS. |
-| **Research channel** (`BLEDebugCommands`, off by default) | When enabled, accepts commands from local programs and sends them to a Bluetooth controller (setup, feature and read commands only; never memory writes, firmware or pairing). |
 | **Login agent** (`~/Library/LaunchAgents/local.ns2bridge.sdl-env.plist`) | Re-applies SDL environment settings at login. |
 | **Update check** (`Sources/NS2Kit/UpdateCheck.swift`) | Opt-in HTTPS request to GitHub's Releases API; parses the reply; never downloads or runs anything. |
 

@@ -27,7 +27,7 @@ public enum BluetoothSpeed: String, CaseIterable, Identifiable, Sendable {
 /// bluetooth_interface.md and hid_reports.md: each controller has its own input and rumble characteristics.
 ///
 /// Latency: macOS picks the connection interval (the controller never requests one), so the
-/// report rate is whatever bluetoothd grants — `measuredRate` / `measuredIntervalMs` report it.
+/// report rate is whatever bluetoothd grants (`ConnectedController.latency` measures it).
 public final class BLELink: NSObject, @unchecked Sendable {
     public enum State: Equatable, Sendable {
         case off, unauthorized, idle, scanning, connecting(String), connected(String), failed(String)
@@ -51,12 +51,11 @@ public final class BLELink: NSObject, @unchecked Sendable {
 
     /// Called on the BLE queue with a report normalized to the USB layout (report ID 0x09 prepended).
     public var onReport: (([UInt8]) -> Void)?
-    /// Called on the BLE queue.
-    public var onState: ((State) -> Void)?
+    /// Called on the BLE queue, first with the state it has now: Bluetooth can be off or not allowed from the start.
+    public var onState: ((State) -> Void)? { didSet { queue.async { [self] in onState?(state) } } }
     public var onAck: (([UInt8]) -> Void)?
 
     public private(set) var state: State = .off { didSet { if state != oldValue { onState?(state) } } }
-    public private(set) var measuredRate = 0.0          // reports/s
     /// Wanted speed (applied at connect and when changed) and the one in effect: Fastest drops to Fast by
     /// itself if reports collapse at 7.5 ms (seen with bluetoothd's other 7.5 ms level).
     public var speed: BluetoothSpeed = .fastest {
@@ -64,18 +63,15 @@ public final class BLELink: NSObject, @unchecked Sendable {
     }
     public private(set) var effectiveSpeed: BluetoothSpeed = .standard
     private var reportsSinceSpeed = 0
-    public private(set) var measuredIntervalMs = 0.0    // mean gap between notifications
-    public private(set) var jitterMs = 0.0              // std-dev of the gap
+    private var speedChange = 0
 
     private let queue = DispatchQueue(label: "ns2.ble", qos: .userInteractive)
     private var central: CBCentralManager!
     private var peripheral: CBPeripheral?
     private var chars: [CBUUID: CBCharacteristic] = [:]
     private var wantScan = false
-    private var gaps: [Double] = []
     private var notifyCounts: [String: Int] = [:]
     private var lastCountLog = Date.distantPast
-    private var lastNotify: UInt64 = 0
     private var imuStamp: UInt32 = 0            // IMU timestamp of the latest 0x05 notification (0 = no motion)
     private var imuRetried = false
     /// Commands one at a time, each after the previous one's reply (see `BLECommandQueue`).
@@ -85,64 +81,6 @@ public final class BLELink: NSObject, @unchecked Sendable {
     public override init() {
         super.init()
         central = CBCentralManager(delegate: self, queue: queue, options: [CBCentralManagerOptionShowPowerAlertKey: true])
-        if UserDefaults.standard.bool(forKey: "BLEDebugCommands") {       // the app's domain: local.ns2bridge
-            DistributedNotificationCenter.default().addObserver(forName: .init("local.ns2bridge.debug.ble"), object: nil,
-                                                                queue: nil) { [weak self] n in
-                if let text = n.object as? String { self?.debugCommand(text) }
-            }
-            bleLog.notice("debug commands on")
-        }
-    }
-
-    /// Research aid, off unless `defaults write local.ns2bridge BLEDebugCommands -bool true`. Takes a
-    /// distributed notification "local.ns2bridge.debug.ble" whose object is one of:
-    /// `cmd <hex>` (0x91 command, see `debugAllowed`) · `sub 05` / `sub own` ·
-    /// `rate <hex>` (report-rate descriptor on both inputs) · `latency <level>` (bluetoothd level, see
-    /// `setConnectionLatency`) · `hps 1 <ms>` (private high-priority stream; didn't change the interval).
-    private func debugCommand(_ text: String) {
-        let parts = text.split(separator: " ").map(String.init)
-        guard let verb = parts.first else { return }
-        let hex = { (words: ArraySlice<String>) in words.joined().chunked2().compactMap { UInt8($0, radix: 16) } }
-        bleLog.notice("debug: \(text, privacy: .public)")
-        queue.async { [self] in
-            guard let p = peripheral else { bleLog.notice("debug: not connected"); return }
-            switch verb {
-            case "cmd":
-                let b = hex(parts.dropFirst())
-                guard b.count >= 8, Self.debugAllowed(b) else { bleLog.notice("debug: refused"); return }
-                command(b)
-            case "sub":
-                motionReports = parts.dropFirst().first == "05"
-                applyInputSubscription()
-            case "rate":
-                let b = hex(parts.dropFirst())
-                for uuid in [inputChar, Self.input05] {
-                    if let d = chars[uuid]?.descriptors?.first(where: { $0.uuid == Self.reportRate }) { p.writeValue(Data(b), for: d) }
-                }
-            case "latency":
-                guard let level = Int64(parts.dropFirst().first ?? "") else { return }
-                setConnectionLatency(level, for: p)
-            case "hps":                                   // private: -[CBPeripheral setHighPriorityStream:duration:]
-                let sel = NSSelectorFromString("setHighPriorityStream:duration:")
-                guard parts.count >= 3, let ms = Int(parts[2]), p.responds(to: sel) else { return }   // hps 1 <ms>
-                typealias F = @convention(c) (AnyObject, Selector, ObjCBool, NSNumber) -> Void
-                unsafeBitCast(p.method(for: sel), to: F.self)(p, sel, ObjCBool(parts[1] == "1"), NSNumber(value: ms))  // integer: bluetoothd rejects a double
-            default:
-                bleLog.notice("debug: unknown verb")
-            }
-        }
-    }
-
-    /// Commands the research channel may send: setup, lights, vibration, battery, features, and flash *reads*.
-    /// Never flash write/erase (0x02 0x02/0x03), firmware update (0x0D), pairing (0x15), USB init with a host
-    /// address (0x03) or NFC (0x01): NS2 Bridge doesn't write to the controller's memory (LEGAL.md).
-    static func debugAllowed(_ b: [UInt8]) -> Bool {
-        guard b.count >= 4 else { return false }
-        switch b[0] {
-        case 0x07, 0x09, 0x0A, 0x0B, 0x0C, 0x10, 0x11, 0x16: return true
-        case 0x02: return b[3] == 0x01 || b[3] == 0x04          // read memory block
-        default: return false
-        }
     }
 
     private func applySpeed(_ s: BluetoothSpeed, to p: CBPeripheral) {
@@ -151,10 +89,11 @@ public final class BLELink: NSObject, @unchecked Sendable {
         if s != .standard || effectiveSpeed != .standard { setConnectionLatency(s.latencyLevel, for: p) }
         effectiveSpeed = s
         reportsSinceSpeed = 0
+        speedChange += 1
         guard s == .fastest else { return }
-        queue.asyncAfter(deadline: .now() + 3) { [self] in
+        queue.asyncAfter(deadline: .now() + 3) { [self, change = speedChange] in
             // Expect ≈ 400 reports in 3 s; the collapse seen at 7.5 ms left a handful.
-            guard effectiveSpeed == .fastest, peripheral === p, BluetoothSpeed.fallsBack(reportsIn3Seconds: reportsSinceSpeed) else { return }
+            guard change == speedChange, peripheral === p, BluetoothSpeed.fallsBack(reportsIn3Seconds: reportsSinceSpeed) else { return }
             bleLog.notice("only \(self.reportsSinceSpeed, privacy: .public) reports in 3 s at 7.5 ms: dropping to 15 ms")
             setConnectionLatency(BluetoothSpeed.fast.latencyLevel, for: p)
             effectiveSpeed = .fast
@@ -180,12 +119,12 @@ public final class BLELink: NSObject, @unchecked Sendable {
     }
 
     public func disconnect() {
-        queue.async { [self] in
+        queue.asyncAfter(deadline: .now() + 0.05) { [self] in          // the end of a running vibration goes first
             wantScan = false
             central.stopScan()
-            if let p = peripheral { central.cancelPeripheralConnection(p) }
-            peripheral = nil
-            state = .idle
+            guard let p = peripheral else { state = .idle; return }
+            central.cancelPeripheralConnection(p)
+            centralManager(central, didDisconnectPeripheral: p, error: nil)      // now: macOS may say so only when the next one is here
         }
     }
 
@@ -238,14 +177,14 @@ public final class BLELink: NSObject, @unchecked Sendable {
     private func enqueue(_ new: [BLECommandQueue.Step]) { perform(commands.enqueue(new)) }
 
     private func perform(_ outputs: [BLECommandQueue.Output]) {
-        stepTimeout?.cancel()
         guard peripheral != nil else { commands.reset(); return }
         for o in outputs {
             switch o {
             case .run(let action):
                 action()
             case .send(let c):
-                command(c)
+                stepTimeout?.cancel()
+                write(c)
                 let timeout = DispatchWorkItem { [weak self] in
                     guard let self, let a = self.commands.awaiting else { return }
                     bleLog.notice("no reply to \(String(format: "%02X %02X", a.command, a.sub), privacy: .public)")
@@ -270,12 +209,18 @@ public final class BLELink: NSObject, @unchecked Sendable {
         bleLog.notice("input subscription: \(self.motionReports ? "0x05 (motion)" : "own report", privacy: .public)")
     }
 
+    private var rumbleFrame = 0
     /// Rumble: the USB output report (0x02 Pro, 0x03 GameCube, 64 B) → the controller's BLE rumble
-    /// characteristic (first byte 0x00 instead of the report ID). Frames are dropped (not queued) when the
-    /// link is busy, so rumble never lags behind.
+    /// characteristic (first byte 0x00 instead of the report ID). While the link is busy only the newest frame
+    /// waits, so rumble never lags behind, and its end always arrives.
     public func sendRumble(usbReport r: [UInt8]) {
         queue.async { [self] in
-            guard let p = peripheral, let c = chars[rumbleChar], p.canSendWriteWithoutResponse else { return }
+            rumbleFrame += 1
+            guard let p = peripheral, let c = chars[rumbleChar] else { return }
+            guard p.canSendWriteWithoutResponse else {
+                queue.asyncAfter(deadline: .now() + 0.02) { [self, n = rumbleFrame] in if n == rumbleFrame { sendRumble(usbReport: r) } }
+                return
+            }
             var b = Array(r.prefix(productID == NS2Device.gameCubeNSO ? 42 : 41))
             b[0] = 0x00
             p.writeValue(Data(b), for: c, type: .withoutResponse)
@@ -283,7 +228,9 @@ public final class BLELink: NSObject, @unchecked Sendable {
     }
 
     /// Send a 0x91-family command (byte 2 is forced to 0x01 = Bluetooth transport).
-    public func command(_ bytes: [UInt8]) {
+    public func command(_ bytes: [UInt8]) { queue.async { [self] in enqueue([.command(bytes)]) } }
+
+    private func write(_ bytes: [UInt8]) {
         queue.async { [self] in
             guard let p = peripheral, let c = chars[Self.command] else { return }
             var b = bytes
@@ -305,7 +252,7 @@ public final class BLELink: NSObject, @unchecked Sendable {
         let b = [UInt8](d)
         guard b.count >= 9, b[0] == 0x53, b[1] == 0x05, b[5] == 0x7E, b[6] == 0x05 else { return nil }
         let pid = Int(b[7]) | Int(b[8]) << 8
-        return NS2Device.names[pid] != nil ? pid : nil
+        return ControllerKind(productID: pid) != nil ? pid : nil       // not a Joy-Con 2
     }
 
     private func runInit() {
@@ -336,24 +283,11 @@ public final class BLELink: NSObject, @unchecked Sendable {
             }
         }])
     }
-
-    private func recordTiming() {
-        let now = DispatchTime.now().uptimeNanoseconds
-        if lastNotify != 0 { gaps.append(Double(now - lastNotify) / 1e6) }
-        lastNotify = now
-        if gaps.count >= 120 {
-            let mean = gaps.reduce(0, +) / Double(gaps.count)
-            let varc = gaps.map { ($0 - mean) * ($0 - mean) }.reduce(0, +) / Double(gaps.count)
-            measuredIntervalMs = mean
-            jitterMs = varc.squareRoot()
-            measuredRate = mean > 0 ? 1000 / mean : 0
-            gaps.removeAll(keepingCapacity: true)
-        }
-    }
 }
 
 extension BLELink: CBCentralManagerDelegate, CBPeripheralDelegate {
     public func centralManagerDidUpdateState(_ c: CBCentralManager) {
+        if c.state != .poweredOn, let p = peripheral { centralManager(c, didDisconnectPeripheral: p, error: nil) }   // macOS may not say so
         switch c.state {
         case .poweredOn: if wantScan { startScan() } else { state = .idle }
         case .unauthorized: state = .unauthorized
@@ -370,10 +304,7 @@ extension BLELink: CBCentralManagerDelegate, CBPeripheralDelegate {
         productID = pid
         p.delegate = self
         state = .connecting(NS2Device.names[pid] ?? "Controller")
-        // Research: private connect option, off unless `defaults write local.ns2bridge BLELatencyCritical -bool true`.
-        let latencyCritical = UserDefaults.standard.bool(forKey: "BLELatencyCritical")
-        c.connect(p, options: latencyCritical ? ["kCBConnectOptionLatencyCritical": true] : nil)
-        if latencyCritical { bleLog.notice("connecting with kCBConnectOptionLatencyCritical") }
+        c.connect(p)
     }
 
     public func centralManager(_ c: CBCentralManager, didConnect p: CBPeripheral) {
@@ -381,18 +312,21 @@ extension BLELink: CBCentralManagerDelegate, CBPeripheralDelegate {
     }
 
     public func centralManager(_ c: CBCentralManager, didFailToConnect p: CBPeripheral, error: Error?) {
+        guard p === peripheral else { return }
         peripheral = nil
         state = .failed(error?.localizedDescription ?? "connection failed")
     }
 
     public func centralManager(_ c: CBCentralManager, didDisconnectPeripheral p: CBPeripheral, error: Error?) {
+        guard p === peripheral else { return }   // a late goodbye from the one before
         peripheral = nil
         chars.removeAll()
+        motionReports = false                    // the next controller may be a GameCube
         imuRetried = false
         effectiveSpeed = .standard
         commands.reset()
         stepTimeout?.cancel()
-        measuredRate = 0
+        guard c.state == .poweredOn else { return }
         if wantScan { startScan() } else { state = .idle }   // auto-rescan: press sync again to reconnect
     }
 
@@ -436,10 +370,8 @@ extension BLELink: CBCentralManagerDelegate, CBPeripheralDelegate {
         }
         if c.uuid == inputChar || c.uuid == Self.input05 { reportsSinceSpeed += 1 }
         if c.uuid == inputChar {
-            recordTiming()
             onReport?([inputReportID] + [UInt8](v))    // BLE omits the report ID
         } else if c.uuid == Self.input05 {
-            recordTiming()
             if v.count >= 46 { imuStamp = Report05.u32([UInt8](v), 42) }
             onReport?([Report05.id] + [UInt8](v))
         } else if c.uuid == Self.commandAck {
@@ -450,14 +382,5 @@ extension BLELink: CBCentralManagerDelegate, CBPeripheralDelegate {
             if let next = commands.reply(r) { perform(next) }
             onAck?(r)
         }
-    }
-}
-
-private extension String {
-    /// "0C9101" → ["0C", "91", "01"]
-    func chunked2() -> [String] {
-        var out: [String] = [], i = startIndex
-        while i < endIndex { let j = index(i, offsetBy: 2, limitedBy: endIndex) ?? endIndex; out.append(String(self[i..<j])); i = j }
-        return out
     }
 }

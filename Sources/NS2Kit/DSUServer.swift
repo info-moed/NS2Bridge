@@ -19,7 +19,7 @@ public final class DSUServer: @unchecked Sendable {
 
     /// DualShock-shaped controller state. Buttons are placed by position (south = cross, east = circle…).
     public struct Pad: Sendable, Equatable {
-        public var connected = true
+        public var backLeft = false, backRight = false       // GL, GR: not in DSU, only for the helper's gamepads
         public var hasMotion = false
         public var bluetooth = false
         public var mac: [UInt8] = [0, 0, 0, 0, 0, 0]
@@ -36,6 +36,31 @@ public final class DSUServer: @unchecked Sendable {
         public var r2Analog: Double?
         public var motion: MotionSample?
         public init() {}
+
+        /// A controller as a DualShock, sticks already calibrated. Face buttons go by position (bottom = cross).
+        public init(_ i: ControllerInput, left: SIMD2<Double>, right: SIMD2<Double>) {
+            let has = { (n: String) in i.pressed.contains(n) }
+            battery = i.charging ? 0xEE : i.battery > 0.9 ? 0x05 : i.battery > 0.6 ? 0x04 : i.battery > 0.3 ? 0x03 : i.battery > 0.1 ? 0x02 : 0x01
+            dpadUp = has("↑"); dpadDown = has("↓"); dpadLeft = has("←"); dpadRight = has("→")
+            home = has("HOME"); touch = has("CAPTURE")
+            leftStick = left; rightStick = right; motion = i.motion
+            switch i.kind {
+            case .switch2Pro:
+                south = has("B"); east = has("A"); west = has("Y"); north = has("X")
+                l1 = has("L"); r1 = has("R"); l2 = has("ZL"); r2 = has("ZR")
+                l3 = has("LS"); r3 = has("RS"); share = has("−"); options = has("+")
+                backLeft = has("GL"); backRight = has("GR")
+            case .n64:
+                south = has("A"); west = has("B")
+                l1 = has("L"); r1 = has("R"); l2 = has("Z"); r2 = has("ZR"); options = has("START")
+                rightStick = SIMD2((has("C→") ? 1 : 0) - (has("C←") ? 1 : 0), (has("C↑") ? 1 : 0) - (has("C↓") ? 1 : 0))
+            case .gameCube:
+                south = has("A"); west = has("B"); east = has("X"); north = has("Y")
+                l1 = has("ZL"); r1 = has("Z"); l2 = has("L"); r2 = has("R")
+                if i.triggers.count >= 2 { l2Analog = i.triggers[0]; r2Analog = i.triggers[1] }
+                options = has("START"); share = has("C")
+            }
+        }
     }
 
     /// DSU has four slots. Players 1–4 keep slots 1–4 (index 0–3); players 5 and up take any free slot, in
@@ -98,7 +123,8 @@ public final class DSUServer: @unchecked Sendable {
 
     /// Slots at least one client is listening to right now (clients that stopped asking expire after 5 s).
     public func listeningSlots() -> Set<Int> {
-        lock.withLock {
+        defer { publishClientCount() }                 // an emulator that quit just stops asking
+        return lock.withLock {
             let now = Date()
             clients = clients.filter { now.timeIntervalSince($0.value.lastSeen) < Self.clientTimeout }
             return clients.values.reduce(into: Set<Int>()) { $0.formUnion($1.slots ?? [0, 1, 2, 3]) }
@@ -110,7 +136,7 @@ public final class DSUServer: @unchecked Sendable {
         guard (0..<4).contains(slot) else { return }
         let (packet, targets): ([UInt8]?, [sockaddr_in]) = lock.withLock {
             pads[slot] = pad
-            guard let pad, pad.connected else { return (nil, []) }
+            guard let pad else { return (nil, []) }
             let now = Date()
             let targets = clients.values.filter { now.timeIntervalSince($0.lastSeen) < Self.clientTimeout && ($0.slots?.contains(slot) ?? true) }
             guard !targets.isEmpty else { return (nil, []) }
@@ -134,12 +160,12 @@ public final class DSUServer: @unchecked Sendable {
         guard n >= 20, buf[0..<4] == [0x44, 0x53, 0x55, 0x43][...] else { return }       // "DSUC"
         let msg = Array(buf[0..<n])
         guard Self.checkCRC(msg) else { return }
-        let type = Self.u32(msg, 16)
+        let type = Report05.u32(msg, 16)
         switch type {
         case Self.msgVersion:
             send(Self.message(Self.msgVersion, Self.le16(Self.protocolVersion) + [0, 0], serverID: serverID), to: from)
         case Self.msgPorts where n >= 24:
-            let count = min(4, Int(Self.u32(msg, 20)))
+            let count = min(4, Int(Report05.u32(msg, 20)))
             let requested = (0..<count).compactMap { 24 + $0 < n ? Int(msg[24 + $0]) : nil }
             let snapshot = lock.withLock { pads }
             for slot in requested where (0..<4).contains(slot) {
@@ -198,14 +224,14 @@ public final class DSUServer: @unchecked Sendable {
 
     static func checkCRC(_ m: [UInt8]) -> Bool {
         var z = m
-        let got = u32(m, 8)
+        let got = Report05.u32(m, 8)
         z.replaceSubrange(8..<12, with: [0, 0, 0, 0])
         return z.withUnsafeBufferPointer { UInt32(crc32(0, $0.baseAddress, uInt($0.count))) } == got
     }
 
     /// Slot, state, model, connection, MAC, battery (11 bytes; shared by port info and pad data).
     static func portInfo(slot: Int, pad: Pad?) -> [UInt8] {
-        guard let pad, pad.connected else { return [UInt8(slot), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] }
+        guard let pad else { return [UInt8(slot), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] }
         return [UInt8(slot), 0x02, pad.hasMotion ? 0x02 : 0x00, pad.bluetooth ? 0x02 : 0x01]
             + pad.mac.prefix(6) + [pad.battery]
     }
@@ -243,7 +269,4 @@ public final class DSUServer: @unchecked Sendable {
     static func le32(_ v: UInt32) -> [UInt8] { (0..<4).map { UInt8((v >> (8 * UInt32($0))) & 0xFF) } }
     static func le64(_ v: UInt64) -> [UInt8] { (0..<8).map { UInt8((v >> (8 * UInt64($0))) & 0xFF) } }
     static func leFloat(_ f: Float) -> [UInt8] { le32(f.bitPattern) }
-    static func u32(_ b: [UInt8], _ o: Int) -> UInt32 {
-        UInt32(b[o]) | UInt32(b[o + 1]) << 8 | UInt32(b[o + 2]) << 16 | UInt32(b[o + 3]) << 24
-    }
 }

@@ -14,7 +14,7 @@ struct WelcomeView: View {
         WelcomeContent(page: $page, advanced: $advanced, openAtLogin: $openAtLogin,
                        sdlEnabled: $model.sdlEnabled, checkUpdates: $model.checkUpdatesAutomatically,
                        connected: model.controllers.sorted { $0.player < $1.player },
-                       finish: { model.finishWelcome(advanced: advanced, openAtLogin: openAtLogin) })
+                       finish: { model.finishWelcome(advanced: advanced, openAtLogin: page == WelcomeContent.pageCount - 1 ? openAtLogin : model.launchAtLogin) })
             .onAppear { advanced = model.advancedMode; openAtLogin = model.launchAtLogin || !model.welcomeDone }
     }
 }
@@ -92,7 +92,7 @@ struct WelcomeContent: View {
                       "Switch 2 Pro, GameCube and N64 controllers work as soon as they're connected.")
                 point("waveform", .orange, "Rumble in games", "Feel the vibration in games and emulators that support it.")
                 point("sparkles.tv", .purple, "Made for emulators and PC ports",
-                      "Dolphin, RetroArch, recompiled N64 games and more.")
+                      "Dolphin, RetroArch, recompiled N64 games, Switch games from NX2Apple and more.")
             }
             .padding(.top, 6)
             Spacer()

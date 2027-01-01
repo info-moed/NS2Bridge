@@ -13,7 +13,6 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN/NS2Bridge" "$APP/Contents/MacOS/NS2Bridge"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
-[ -f Resources/AppIcon.icns ] || swift scripts/make-icon.swift "$PWD"
 cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 
 # What's New after an update reads this version's section from the changelog.

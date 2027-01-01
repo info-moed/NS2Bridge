@@ -39,9 +39,15 @@ second); USB is 4 ms. See [Bluetooth](../guide/bluetooth.md#speed).
 Yes, for anything beyond basic input: rumble, Bluetooth, DSU and calibration all go through it. **Open NS2 Bridge at
 login** keeps it ready in the menu bar.
 
+**Does it work with Switch games on the Mac (NX2Apple, nxnative)?**
+Yes: every controller, with gyro and HD rumble, in games packed with NX2Apple or nxnative. They show up in the
+**Games** tab by themselves. See [Switch games](../guide/switch-games.md). Tried on real hardware so far: the Switch 2 Pro over USB
+(buttons, sticks, gyro). Rumble, Bluetooth and the other controllers are tested in simulation only.
+
 **Does it change my games?**
 Only if you click **Install rumble into game**, which adds the helper next to the game's SDL library and keeps a
-backup; **Remove helper from game** restores the originals exactly. Don't redistribute a modified game.
+backup; **Remove helper from game** restores the originals exactly. Don't redistribute a modified game. Switch
+games aren't changed at all: NS2 Bridge adds a marked block to their own settings file.
 
 **Can I use it with online or anti-cheat games?**
 Don't use the helper with them. Some games' terms forbid third-party tools.

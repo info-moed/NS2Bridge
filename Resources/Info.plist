@@ -15,13 +15,15 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.0.0</string>
+	<string>1.0.1</string>
 	<key>CFBundleVersion</key>
-	<string>100</string>
+	<string>101</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>15.0</string>
 	<key>LSUIElement</key>
 	<true/>
+	<key>NSAudioCaptureUsageDescription</key>
+	<string>NS2 Bridge turns the sound of the game you play into vibration. It listens to that game only and keeps nothing.</string>
 	<key>NSBluetoothAlwaysUsageDescription</key>
 	<string>NS2 Bridge connects to your Switch 2 controller wirelessly over Bluetooth.</string>
 	<key>NSHighResolutionCapable</key>

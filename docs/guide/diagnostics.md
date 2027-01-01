@@ -1,7 +1,7 @@
 ---
 title: Diagnostics
 parent: User guide
-nav_order: 12
+nav_order: 13
 ---
 
 # Diagnostics (Advanced)
@@ -24,5 +24,6 @@ nav_order: 12
   <img src="../images/diagnostics-report-light.png" alt="The diagnostics report preview">
 </picture>
 
-- **Record reports to Desktop** saves a capture (`.ns2cap`) for protocol research. Captures can contain the
-  controller's serial number: check them before sharing.
+- **Record reports to Desktop** saves a capture (`.ns2cap`) for protocol research. It holds the controller's input
+  reports only (buttons, sticks, triggers, motion, battery), not its serial number or Bluetooth address. (Recordings
+  made with 1.0.0 can contain an N64 controller's Bluetooth address: check them before sharing.)

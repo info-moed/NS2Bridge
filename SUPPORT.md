@@ -4,7 +4,7 @@
    [FAQ](docs/reference/faq.md), and the [install guide](docs/INSTALL.md), including first launch and uninstalling.
 2. **Questions, ideas, show-and-tell:** [GitHub Discussions](https://github.com/info-moed/NS2Bridge/discussions).
 3. **Something broken:** open a [bug report](https://github.com/info-moed/NS2Bridge/issues/new/choose) and attach
-   a diagnostics report (Diagnostics tab → *Export Diagnostics Report…*). It contains no serial numbers, addresses or
+   a diagnostics report (menu bar → Help → *Export Diagnostics Report…*). It contains no serial numbers, addresses or
    personal paths.
 4. **A game or emulator worked or didn't:** a
    [compatibility report](https://github.com/info-moed/NS2Bridge/issues/new/choose) helps everyone.

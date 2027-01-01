@@ -35,8 +35,8 @@ nav_order: 14
    ```
 4. Plug in a controller. A colored pill appears in the menu bar (e.g. **GC** in blue for player 1) and
    the window shows the controller with a green dot.
-5. Recommended: **Setup → Let SDL games and emulators use this controller**, and **Setup → Open NS2
-   Bridge at login** (its settings for Finder-launched games only last until you log out otherwise).
+5. Recommended: **Setup → Let SDL games and emulators use this controller** (a small login item sets it again each
+   time you log in), and **Setup → Open NS2 Bridge at login**.
 
 ### Permissions macOS may ask for
 
@@ -44,6 +44,7 @@ nav_order: 14
 |---|---|---|
 | Bluetooth | Wireless Switch 2 Pro / GameCube | System Settings → Privacy & Security → Bluetooth |
 | Notifications | Optional battery charge alert | System Settings → Notifications |
+| System Audio Recording | Optional *Feel the game's sound* (Haptics) | System Settings → Privacy & Security → Screen & System Audio Recording |
 | App Management | Only when you install the helper into a game | System Settings → Privacy & Security → App Management |
 
 Because the app is ad-hoc signed, macOS may ask again after you install a newer build.
@@ -60,7 +61,8 @@ The cask follows each release automatically. The first launch still needs **Open
 
 ## Option B: build from source
 
-You need Xcode 16 or newer (the command-line tools are enough), with Swift 6.
+You need Xcode 16 or newer. (Apple's command-line tools alone aren't enough: they come without XCTest and a part of
+SwiftUI.)
 
 ```bash
 git clone https://github.com/info-moed/NS2Bridge.git
@@ -69,7 +71,7 @@ cd NS2Bridge
 open "build/NS2 Bridge.app"
 ```
 
-Full release build from scratch (clean → tests → icon → app → zip + checksum):
+Full release build from scratch (clean → tests → app → zip + checksum):
 
 ```bash
 ./scripts/package.sh              # → dist/NS2Bridge-<version>-macOS.zip + .sha256
@@ -80,13 +82,17 @@ No Apple Developer account is needed at any step.
 ## Uninstalling
 
 **Easiest:** in NS2 Bridge, **Setup → Reset NS2 Bridge…** removes the helper from every game (restoring the
-original files), the game settings, the login items, and all settings and data. Then quit NS2 Bridge and
-delete **NS2 Bridge.app**. A later install starts fresh, with the welcome guide.
+original files), its block and helper copy from every Switch game's settings, the game settings, the login items, and
+all settings and data. Then quit NS2 Bridge and delete **NS2 Bridge.app**. A later install starts fresh, with the
+welcome guide. If a game can't be restored (its drive isn't connected, for example), NS2 Bridge says so and keeps
+that game's backup. It also keeps the backup of a game that was updated since, which no longer needs restoring.
 
 By hand:
 
 1. In NS2 Bridge, **Games**: for every game with the helper installed, click **Remove helper from game**.
-   This restores the game's original files from the backup.
+   This restores the game's original files from the backup. For each **SWITCH** game, turn its switch off.
+   (If NS2 Bridge is already gone: in `~/Library/Application Support/nxnative/<title ID>/`, delete the lines from
+   `# >>> NS2 Bridge` to `# <<< NS2 Bridge` in `env.txt`, and `ns2rumble.dylib`. Left there, they do no harm.)
 2. Quit NS2 Bridge (menu bar → Quit). Its force-feedback plug-in is detached from the controllers.
 3. Delete **NS2 Bridge.app** from Applications.
 4. Optional clean-up (macOS keeps an app's settings after it's deleted):
@@ -94,9 +100,9 @@ By hand:
    defaults delete local.ns2bridge                                  # settings, profiles, calibration
    rm -rf ~/Library/Application\ Support/NS2Bridge                   # battery history, game settings, backups
    launchctl unsetenv SDL_JOYSTICK_MFI; launchctl unsetenv SDL_GAMECONTROLLERCONFIG
-   launchctl unsetenv SDL_JOYSTICK_HIDAPI; launchctl unsetenv SDL_JOYSTICK_HIDAPI_NINTENDO_CLASSIC
+   launchctl unsetenv SDL_JOYSTICK_HIDAPI_NINTENDO_CLASSIC
    rm -f ~/Library/LaunchAgents/local.ns2bridge.sdl-env.plist       # login item that restores those settings
    ```
-   (Turning **Setup → Let SDL games…** off before quitting removes the login item for you.)
-   The `launchctl` lines are only needed if the Setup switch was on and you haven't logged out since.
+   (Turning **Setup → Let SDL games…** off before quitting does the last three lines for you.)
+   The `launchctl` lines only matter until you log out.
    Remove the backups folder **after** step 1, not before.

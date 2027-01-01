@@ -31,7 +31,7 @@ struct WirelessPane: View {
                     Button { NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.BluetoothSettings")!) } label: {
                         Label("Open Bluetooth Settings", systemImage: "gear")
                     }
-                    Text("After that, just press a button on the controller to reconnect. It reports every ~15 ms wirelessly (8 ms on USB).")
+                    Text("After that, just press a button on the controller to reconnect. It reports every ~15 ms, wirelessly and on USB.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 .padding(6)
@@ -39,7 +39,7 @@ struct WirelessPane: View {
             }
 
             Text("Switch 2 Pro Controller and GameCube Controller").font(.headline).padding(.top, 4)
-            Text("These use Bluetooth LE and connect through NS2 Bridge directly (not Bluetooth settings). Unplug the USB cable, click Connect, then hold the small SYNC button on the controller.")
+            Text("These use Bluetooth LE and connect through NS2 Bridge directly (not Bluetooth settings). Unplug the USB cable, click Connect wirelessly, then hold the small SYNC button on the controller.")
                 .font(.caption).foregroundStyle(.secondary)
 
             GroupBox {
@@ -80,10 +80,10 @@ struct WirelessPane: View {
                     Text("Latency").font(.headline)
                     BluetoothSpeedPicker()
                     HStack(spacing: 16) {
-                        Stat(title: "Report rate", value: model.bleRate > 0 ? String(format: "%.0f Hz", model.bleRate) : "measuring…")
-                        Stat(title: "Interval", value: model.bleIntervalMs > 0 ? String(format: "%.1f ms", model.bleIntervalMs) : "—",
-                             warn: model.bleIntervalMs > model.bluetoothExpectedMs * 1.5)
-                        Stat(title: "Jitter", value: model.bleJitterMs > 0 ? String(format: "± %.1f ms", model.bleJitterMs) : "—")
+                        Stat(title: "Report rate", value: model.bleTiming.rateHz > 0 ? String(format: "%.0f Hz", model.bleTiming.rateHz) : "measuring…")
+                        Stat(title: "Interval", value: model.bleTiming.meanMs > 0 ? String(format: "%.1f ms", model.bleTiming.meanMs) : "—",
+                             warn: model.bleTiming.meanMs > model.bluetoothExpectedMs * 1.5)
+                        Stat(title: "Jitter", value: model.bleTiming.jitterMs > 0 ? String(format: "± %.1f ms", model.bleTiming.jitterMs) : "—")
                         Stat(title: "USB for comparison", value: "250 Hz · 4 ms")
                     }
                     Text("The controller never asks for a faster connection, so macOS would leave it at 30 ms. NS2 Bridge asks macOS for a shorter interval: Fastest (7.5 ms, 133 reports/s) matches USB within a few milliseconds; Fast (15 ms) and Standard (macOS's 30 ms) use less of the controller's battery. Fastest steps down to Fast by itself if reports stop arriving at 7.5 ms.")

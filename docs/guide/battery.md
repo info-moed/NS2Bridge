@@ -1,7 +1,7 @@
 ---
 title: Battery
 parent: User guide
-nav_order: 9
+nav_order: 10
 ---
 
 # Battery
@@ -24,9 +24,11 @@ Live battery data for the selected controller, read every 10 seconds, with histo
   charging off, and Macs can't cut power to a USB-C port.) macOS asks for notification permission the first time.
 - **Battery calibration:** builds a voltage-to-percent curve for this specific controller, so the percentage stays
   accurate as the battery ages. Step 1: charge it until full (NS2 Bridge notices when charging stops). Step 2: unplug
-  and play wirelessly until it's low. NS2 Bridge must stay open while it times the discharge.
-- **Battery life test:** play wirelessly for at least 5 minutes and NS2 Bridge projects how long a full charge lasts.
+  and play wirelessly until it's low. NS2 Bridge must stay open while it times the discharge. Time switched off doesn't
+  count; if you charge it halfway through, or use it elsewhere, the run starts over at the next full charge.
+- **Battery life test:** play wirelessly for at least 30 minutes and NS2 Bridge projects how long a full charge lasts.
+  Time switched off doesn't count. Don't charge in between.
   *Start with rumble load* adds a steady gentle vibration to measure the worst case.
 
 Cycles and times only count what NS2 Bridge has seen while running; the controllers don't store a cycle count.
-History stays on your Mac (`~/Library/Application Support/NS2Bridge/battery.json`).
+History stays on your Mac (`~/Library/Application Support/NS2Bridge/battery-history.json`).

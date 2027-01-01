@@ -34,6 +34,8 @@ jobs:
           done
       - name: Game helper end-to-end (fake SDL3 and SDL2)
         run: ./scripts/helper-test.sh
+      - name: Connecting and changing controllers (fake USB and Bluetooth)
+        run: ./scripts/link-test.sh
       - name: App bundle
         run: ./scripts/build-app.sh
       - name: Shell scripts (shellcheck)

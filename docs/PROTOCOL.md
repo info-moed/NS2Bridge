@@ -7,7 +7,7 @@ nav_order: 4
 # Controller protocol notes
 
 Switch 2 Pro Controller (§1–8), NSO GameCube (§7b) and NSO N64 (§7c). The raw evidence and the scripts
-that reproduce it are in [../research/](../research/).
+that reproduce it are in [research/](https://github.com/info-moed/NS2Bridge/tree/main/research).
 
 Everything NS2 Bridge relies on, written in this project's own words. Every item is marked:
 
@@ -78,7 +78,7 @@ host releases interface 1. ✅ If the stream ever stops (sleep, host reset), sen
 | 13 | NFC state | 📚 |
 | 14 | Headset state | 📚 |
 | 15 | Motion data length (30 observed) | ✅ |
-| 16–45 | Motion data, **packed format**: byte 16 counts +3 per report (3 IMU samples), bytes 42–43 = accel Z (int16, 4096 = 1 g); the rest undecoded ([research §7](../research/FINDINGS.md)) | ❓ partly |
+| 16–45 | Motion data, **packed format**: byte 16 counts +3 per report (3 IMU samples), bytes 42–43 = accel Z (int16, 4096 = 1 g); the rest undecoded ([research §7](https://github.com/info-moed/NS2Bridge/blob/main/research/FINDINGS.md)) | ❓ partly |
 | 46–63 | Zero | ✅ |
 
 **Sticks:** up and right read higher. Measured travel is about 384–3584 with center ≈ 2000–2200,
@@ -99,7 +99,7 @@ so treating 0–4095 as full range under-reads a full tilt by about 25%. ✅
 
 ZL and ZR are digital on this controller.
 
-## 4. Input report 0x05 (alternative format) 📚
+## 4. Input report 0x05 (alternative format) ✅
 
 Selected with report format `05`. It's the layout SDL uses, and it's the only one with **documented motion data**:
 
@@ -108,17 +108,18 @@ Selected with report format `05`. It's the layout SDL uses, and it's the only on
 | 1–4 | 32-bit counter |
 | 5–8 | Buttons (a *different* bit order from 0x09) |
 | 11–16 | Sticks (12-bit packed) |
-| 26–31 | Magnetometer, 3 × int16 (feature bit 7) |
+| 26–31 | Magnetometer, 3 × int16 (feature bit 7) 📚 |
+| 32–33 | Battery number; cell voltage in mV ≈ number × 7/8 + 933 (fitted to one Pro's 48-hour discharge) |
 | 43–46 | Motion timestamp (µs) |
 | 47–48 | Temperature, int16 |
 | 49–54 | Accelerometer X/Y/Z, int16, ±8 g → **4096 LSB/g** |
 | 55–60 | Gyroscope X/Y/Z, int16, ±2000 °/s → **16.4 LSB/(°/s)** |
-| 61–62 | Analog L/R triggers (GameCube controller only) |
+| 61–62 | Analog L/R triggers (GameCube controller only) 📚 |
 
-Sources: ndeadly `hid_reports.md`, SDL `SDL_hidapi_switch2.c`. *Not yet verified by this project.*
-NS2 Bridge switches the Pro to this format while **Motion** is on and decodes it as above (`MotionDecoder`),
-with SDL's choice of gyro range by IMU clock rate. The input part of 0x05 (buttons, sticks, voltage) is
-parsed too, so the controller keeps working in the app. Implemented and unit-tested; not yet run on hardware.
+Sources: ndeadly `hid_reports.md`, SDL `SDL_hidapi_switch2.c`. Buttons, sticks and motion are verified on a Pro over USB
+and Bluetooth; the gyro's scale was checked against the accelerometer ([research §7a](https://github.com/info-moed/NS2Bridge/blob/main/research/FINDINGS.md)).
+NS2 Bridge switches the Pro to this format while motion is needed and decodes it as above (`MotionDecoder`), with
+SDL's choice of gyro range by IMU clock rate. The report has no known power flags (0x09 has them in byte 2) ❓.
 
 ## 5. Rumble: output report 0x02 (HD Rumble 2)
 
@@ -141,7 +142,8 @@ motors, both bands, at a 4 ms cadence. ✅
 - Each motor plays a low band and a high band at the same time. ✅ (they feel clearly different)
 - **Amplitude is capped at 450 of 1023** by SDL and Linux. Their notes say higher levels may damage
   the controller. NS2 Bridge enforces the cap. 📚
-- Default frequency codes: low `0x112`, high `0x187`. **How codes map to hertz is not published** ❓
+- Frequency codes are logarithmic: 96 steps per octave, `0x14D` (333) = 110 Hz (nxnative's documentation of the
+  console's own coding) 📚. SDL's and Linux's defaults, low `0x112` and high `0x187`, are then about 72 and 167 Hz.
 - Worked example, both bands at the cap: `87 09 27 91 70`. Silent frame: `87 01 20 11 00`. ✅ (unit-tested)
 
 Command `0A 91 00 02 … <id>` plays built-in vibration samples (ids 0–7). 📚
@@ -196,7 +198,8 @@ Command `0A 91 00 02 … <id>` plays built-in vibration samples (ids 0–7). �
 | `0x13100` | Accelerometer bias (floats) |
 | `0x1FC040`, `0x1FC060` | User stick calibration |
 
-NS2 Bridge doesn't read or write flash yet. Stick calibration is done in the app.
+NS2 Bridge reads only the serial number, to recognize the controller again, and stores just a fingerprint of it. It never
+writes to flash. Stick calibration is done in the app.
 
 ## 7b. NSO GameCube Controller (057E:2073, bcdDevice 0x0101) ✅
 
@@ -231,15 +234,15 @@ rumble 0x03 on `3f8fb670-ab25-45bf-b540-38c72834d064` (`00` + the USB report fro
   × 2.5 mV, 0x06 00 disconnect over Bluetooth).
 - **Its HID report descriptor doesn't match report 0x30**, so generic HID readers (SDL's IOKit backend) see
   the timer byte as buttons and the buttons as axes. Only SDL's own HIDAPI driver reads it correctly
-  ([research §3–5](../research/FINDINGS.md)).
+  ([research §3–5](https://github.com/info-moed/NS2Bridge/blob/main/research/FINDINGS.md)).
 
 ## 8. Corrections to widely shared early notes
 
 | Early claim | What's actually true |
 |---|---|
-| Gyro at byte 47 of report 0x05 | Byte 47 is **temperature**; gyro is 55–60 📚 |
-| Gyro 133.3 LSB/(°/s) | **16.4** LSB/(°/s) at ±2000 °/s 📚 |
-| Accel 16384 LSB/g | **4096** LSB/g at ±8 g 📚 |
+| Gyro at byte 47 of report 0x05 | Byte 47 is **temperature** 📚; gyro is 55–60 ✅ |
+| Gyro 133.3 LSB/(°/s) | **16.4** LSB/(°/s) at ±2000 °/s ✅ |
+| Accel 16384 LSB/g | **4096** LSB/g at ±8 g ✅ |
 | HID descriptor is "garbage" | Valid on macOS 27 (report 0x09 described) ✅ |
 | Vendor interface is #2 | It's **#1** ✅ |
 | `03 91 … 0A … 09` = "enable haptics" | It **selects the input report format** ✅ |

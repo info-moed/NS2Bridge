@@ -21,7 +21,7 @@ struct MotionPane: View {
                     }
                     .pickerStyle(.segmented).labelsHidden().frame(width: 320)
                     Text(motionStatus).font(.callout).foregroundStyle(model.motionEnabled ? .green : .secondary)
-                    Label("While motion is flowing, games that read the Pro through SDL directly can't see it (the controller then sends a report format macOS doesn't describe). Automatic avoids that: motion is only on while an emulator is using the Pro over DSU.",
+                    Label("While motion is flowing, games that read the Pro through SDL directly can't see it (the controller then sends a report format macOS doesn't describe). Automatic avoids that: over USB, motion is only on while an emulator or a Switch game uses it.",
                           systemImage: "info.circle")
                         .font(.caption).foregroundStyle(.secondary)
                     Text("N64 and GameCube controllers have no motion sensors; they still appear to DSU clients with their buttons and sticks.")
@@ -47,8 +47,9 @@ struct MotionPane: View {
         case .off: return "Off: the Pro works in every game; no gyro."
         case .on: return "On: gyro flows all the time."
         case .automatic:
-            return model.motionEnabled ? "On now: an emulator is using the Pro over DSU."
-                                       : "Waiting: turns on when an emulator connects to the DSU server for the Pro."
+            if model.motionEnabled { return "On now: an emulator or a Switch game is using it." }
+            return model.selectedKind.hasMotion && model.selected?.transport == .bluetooth ? "On: over Bluetooth, gyro always flows."
+                : "Waiting: turns on when an emulator (over DSU) or a Switch game uses the Pro."
         }
     }
 
@@ -125,7 +126,7 @@ struct MotionPane: View {
                     .font(.caption).foregroundStyle(.secondary)
                 HStack(spacing: 10) {
                     Button { model.startGyroCalibration() } label: { Label("Calibrate gyro", systemImage: "scope") }
-                        .disabled(!model.motionEnabled || model.motion == nil || isMeasuring)
+                        .disabled(model.motion == nil || isMeasuring)
                     Button("Reset") { model.resetGyroCalibration() }
                     switch model.gyroCal {
                     case .idle:

@@ -1,7 +1,7 @@
 ---
 title: Latency Test
 parent: User guide
-nav_order: 11
+nav_order: 12
 ---
 
 # Latency Test (Advanced)

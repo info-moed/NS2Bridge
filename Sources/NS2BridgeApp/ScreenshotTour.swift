@@ -41,6 +41,7 @@ enum ScreenshotTour {
             // The diagnostics report sheet (also checks the report builds on a real system).
             model.requestedPane = .diagnostics
             model.showDiagnosticsReport()
+            while model.diagnosticsReport == nil { try? await Task.sleep(for: .seconds(0.1)) }
             try? await Task.sleep(for: .seconds(1.5))
             if let sheet = window.attachedSheet { save(sheet, to: folder.appendingPathComponent("diagnostics-report-\(suffix).png")) }
             try? model.diagnosticsReport?.write(to: folder.appendingPathComponent("diagnostics-report.md"), atomically: true, encoding: .utf8)

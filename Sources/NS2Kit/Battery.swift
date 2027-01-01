@@ -3,7 +3,7 @@ import Foundation
 /// A single-cell lithium battery reading from a controller.
 public struct BatteryReading: Codable, Sendable, Equatable {
     public var millivolts: Int?          // measured cell voltage, if the controller reports it
-    public var level: Double             // controller's own coarse level 0…1 (Pro 2: 10 steps, N64: 5 steps)
+    public var level: Double             // 0…1: Switch 2 from the voltage, N64 its own 5 steps
     public var charging: Bool
     public var externalPower: Bool
     public var statusRaw: [UInt8]        // raw charge-status bytes (Switch 2 command 0x0B/0x04), for the curious
@@ -14,7 +14,7 @@ public struct BatteryReading: Codable, Sendable, Equatable {
     }
 
     /// Plugged in and no longer charging.
-    public var isFull: Bool { externalPower && !charging && level >= 0.99 }
+    public var isFull: Bool { externalPower && !charging && level >= 0.95 }
 }
 
 /// Voltage → state-of-charge curve. Default is a typical single-cell LiPo discharge curve at light load;
@@ -77,6 +77,30 @@ public struct BatteryRecord: Codable, Sendable, Equatable {
         self.key = key; self.kind = kind; self.firstSeen = now
     }
 
+    /// All records. Up to 1.0.0 they were in battery.json, counted wrongly (`recounted`): read once, never written again.
+    public static func load(from folder: URL) -> [String: BatteryRecord] {
+        func read(_ name: String) -> [String: BatteryRecord]? {
+            (try? Data(contentsOf: folder.appendingPathComponent(name))).flatMap { try? JSONDecoder().decode([String: BatteryRecord].self, from: $0) }
+        }
+        return read(fileName) ?? read("battery.json")?.mapValues { $0.recounted() } ?? [:]
+    }
+    public static let fileName = "battery-history.json"
+
+    /// A 1.0.0 record, added up again from its samples: times and cycles were counted several times, and Switch 2
+    /// voltages were on the controller's own scale, so those controllers' life tests mean nothing. No curve does.
+    func recounted() -> BatteryRecord {
+        var r = BatteryRecord(key: key, kind: kind, now: firstSeen)
+        if kind == .n64 { r.lifeTests = lifeTests }
+        if let c = calibration, c.stage != .done { r.calibration = CalibrationRun() }
+        for s in samples {
+            let mv = kind == .n64 ? s.mv : s.mv.map(Report05.cellMillivolts)
+            if let mv, mv > 4300 { continue }                     // Demo mode's made-up readings; a real cell ends at 4200
+            let level = kind == .n64 ? s.level : mv.map { r.curve.percent(millivolts: $0) / 100 } ?? s.level
+            r.add(BatteryReading(millivolts: mv, level: level, charging: s.charging, externalPower: s.external), at: s.t)
+        }
+        return r
+    }
+
     public static let maxSamples = 20_000   // ~2 weeks at one per minute
 
     /// State of charge 0…100 for a reading: from voltage when available, else the coarse level.
@@ -94,6 +118,7 @@ public struct BatteryRecord: Codable, Sendable, Equatable {
         if r.isFull { lastFull = now }
         if let last = samples.last {
             let dt = now.timeIntervalSince(last.t)
+            guard abs(dt) >= 60 || r.charging != last.charging || r.externalPower != last.external else { return }
             if dt > 0, dt < 600 {                         // ignore gaps (controller was away)
                 if r.charging { chargingSeconds += dt } else if !r.externalPower { batterySeconds += dt }
                 // Cycle counting: charge added while charging, from the voltage curve when possible.
@@ -103,7 +128,6 @@ public struct BatteryRecord: Codable, Sendable, Equatable {
                     if after > before { cycles += (after - before) / 100 }
                 }
             }
-            guard dt >= 60 || r.charging != last.charging || r.externalPower != last.external else { return }
         }
         samples.append(BatterySample(t: now, mv: r.millivolts, level: r.level, charging: r.charging, external: r.externalPower))
         if samples.count > Self.maxSamples { samples.removeFirst(samples.count - Self.maxSamples) }
@@ -111,11 +135,16 @@ public struct BatteryRecord: Codable, Sendable, Equatable {
 
     /// Rate of change in percent per hour over the recent window (least squares), if the trend is usable.
     public func ratePerHour(window: TimeInterval = 20 * 60, now: Date = Date()) -> Double? {
-        let recent = samples.filter { now.timeIntervalSince($0.t) <= window }
-        guard recent.count >= 4, let first = recent.first, let last = recent.last,
-              last.t.timeIntervalSince(first.t) >= 5 * 60,
-              recent.allSatisfy({ $0.charging == last.charging }) else { return nil }
-        let xs = recent.map { $0.t.timeIntervalSince(first.t) / 3600 }
+        var recent = samples.filter { now.timeIntervalSince($0.t) <= window }
+        guard let last = recent.last, recent.allSatisfy({ $0.charging == last.charging }) else { return nil }
+        recent.removeAll { $0.external != last.external }         // full on the cable: that time drains nothing either
+        guard recent.count >= 4 else { return nil }
+        var xs = [0.0]                                            // hours, without breaks: switched off, it drains nothing
+        for (a, b) in zip(recent, recent.dropFirst()) {
+            let dt = b.t.timeIntervalSince(a.t)
+            xs.append(xs.last! + (dt < 600 ? dt / 3600 : 0))
+        }
+        guard xs.last! >= 5.0 / 60 else { return nil }
         let ys = recent.map { s in s.mv.map { curve.percent(millivolts: $0) } ?? s.level * 100 }
         let n = Double(xs.count), mx = xs.reduce(0, +) / n, my = ys.reduce(0, +) / n
         let num = zip(xs, ys).map { ($0 - mx) * ($1 - my) }.reduce(0, +)
@@ -133,6 +162,8 @@ public struct CalibrationRun: Codable, Sendable, Equatable {
     public var stage: Stage = .waitingForFull
     public var started = Date()
     public var dischargeStart: Date?
+    /// Voltage when it was last seen full.
+    public var fullMillivolts: Double?
     /// (seconds since discharge start, millivolts)
     public var points: [[Double]] = []
 
@@ -141,11 +172,19 @@ public struct CalibrationRun: Codable, Sendable, Equatable {
     public mutating func add(_ r: BatteryReading, at now: Date = Date()) {
         switch stage {
         case .waitingForFull:
-            if r.isFull { stage = .discharging; dischargeStart = nil; points = [] }
+            if r.isFull { stage = .discharging; dischargeStart = nil; points = []; fullMillivolts = r.millivolts.map(Double.init) }
         case .discharging:
-            guard !r.charging, !r.externalPower, let mv = r.millivolts else { return }   // only true discharge
-            if dischargeStart == nil { dischargeStart = now }
-            points.append([now.timeIntervalSince(dischargeStart!), Double(mv)])
+            guard let mv = r.millivolts.map(Double.init) else { return }
+            let last = points.last ?? [0, fullMillivolts ?? mv], start = dischargeStart ?? now
+            let gap = now.timeIntervalSince(start) - last[0], paused = !(0...600).contains(gap)
+            // Charged, or used without NS2 Bridge (switched off, the voltage stays): the run ends here.
+            if r.charging || abs(mv - last[1]) > (paused ? 15 : 75) {
+                stage = BatteryCurve.typicalLiPo.percent(millivolts: Int(last[1])) < 30 ? .done : .waitingForFull
+                return
+            }
+            guard !r.externalPower else { return }                                         // only true discharge
+            dischargeStart = paused ? start + gap : start                                  // time switched off doesn't count
+            points.append([now.timeIntervalSince(dischargeStart!), mv])
             if mv <= 3450 || r.level <= 0.1 { stage = .done }                              // low enough
         case .done:
             break
@@ -162,7 +201,6 @@ public struct CalibrationRun: Codable, Sendable, Equatable {
         let total = last[0] / max(0.05, 1 - endPct / 100)                          // projected full-to-empty time
         var pairs = points.map { [$0[1], 100 * (1 - $0[0] / total)] }              // (mV, %)
         pairs.append([4200, 100])
-        pairs.append([3270, 0])
         pairs.sort { $0[0] < $1[0] }
         // Enforce monotonic percent vs voltage, then thin to ~25 points.
         var mono: [[Double]] = []
@@ -174,7 +212,8 @@ public struct CalibrationRun: Codable, Sendable, Equatable {
         let step = max(1, mono.count / 25)
         var thin = stride(from: 0, to: mono.count, by: step).map { mono[$0] }
         if thin.last != mono.last, let m = mono.last { thin.append(m) }
-        return BatteryCurve(points: thin, measured: true)
+        let below = BatteryCurve.typicalLiPo.points.filter { $0[0] < thin[0][0] && $0[1] < thin[0][1] }
+        return BatteryCurve(points: below + thin, measured: true)
     }
 }
 

@@ -21,9 +21,9 @@ struct GamesPane: View {
             if let s = model.session { LiveCheck(session: s) }
 
             if model.games.isEmpty {
-                Text("No games yet — click Add game… and pick an app (for example Wave Race 64 Recompiled).")
-                    .foregroundStyle(.secondary)
-                    .padding(.vertical, 30).frame(maxWidth: .infinity)
+                Text("No games yet — click Add game… and pick an app (for example Wave Race 64 Recompiled). Switch games from NX2Apple or nxnative in Applications show up here by themselves.")
+                    .foregroundStyle(.secondary).multilineTextAlignment(.center)
+                    .padding(.vertical, 30).padding(.horizontal, 20).frame(maxWidth: .infinity)
                     .background(RoundedRectangle(cornerRadius: 10).fill(.quaternary))
             } else {
                 VStack(spacing: 10) {
@@ -36,6 +36,7 @@ struct GamesPane: View {
             }
             Text("Games with the helper installed rumble however you launch them. Others: quit the game and launch it from here, since the helper attaches at launch.")
                 .font(.caption).foregroundStyle(.secondary)
+            SwitchGamesSettings()
         }
     }
 }
@@ -46,6 +47,10 @@ struct GameRow: View {
     @State private var expanded = false
 
     var body: some View {
+        if model.isSwitchGame(url) { SwitchGameRow(url: url) } else { sdlBody }
+    }
+
+    @ViewBuilder private var sdlBody: some View {
         let a = model.analyses[url.path]
         let verified = model.verifiedGames.contains(url.path)
         VStack(alignment: .leading, spacing: 8) {
@@ -95,20 +100,13 @@ struct GameRow: View {
                              : "Fix: install the helper into the game. NS2 Bridge backs up the game's SDL library, places the helper next to it, and re-signs only what macOS requires. No copies.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
-                    if GameAnalyzer.legacyCopy(of: url) != nil {
-                        HStack {
-                            Text("An old rumble-ready copy from NS2 Bridge 0.1 is still in ~/Applications/NS2 Bridge Games.")
-                                .font(.caption).foregroundStyle(.orange)
-                            Button("Move it to the Trash") { model.trashLegacyCopy(url) }.font(.caption)
-                        }
-                    }
                     HStack {
                         if model.isHelperInstalled(url) {
                             if model.helperNeedsUpdate(url) {
                                 Button("Update helper in game") { model.installHelper(url) }
                             }
                             Button("Remove helper from game") { model.uninstallHelper(url) }
-                        } else if a.verdict == .ready {
+                        } else if a.verdict == .ready, GameInstaller.bundledSDL(in: url) != nil {
                             Button("Install into game (rumble from Finder/Steam too)") { model.installHelper(url) }
                         }
                         Button("Check again") { model.analyze(url) }
@@ -138,8 +136,8 @@ struct GameRow: View {
                     Button { model.installHelper(url) } label: { Label("Install rumble into game", systemImage: "wand.and.stars") }
                         .buttonStyle(.borderedProminent)
                 }
-            } else if a != nil {
-                Button { model.launchPlain(url) } label: { Label("Play (no rumble)", systemImage: "play") }
+            } else if let a {
+                Button { a.needsHelperWithoutRumble ? model.launch(url) : model.launchPlain(url) } label: { Label("Play", systemImage: "play") }
             }
         }
     }
@@ -161,6 +159,85 @@ struct GameRow: View {
     }
 }
 
+/// A Switch game (nxnative's engine): NS2 Bridge's controllers on or off, and Play. Nothing in the app changes:
+/// the helper loads through the game's own settings file.
+struct SwitchGameRow: View {
+    @Environment(BridgeModel.self) private var model
+    let url: URL
+    @State private var expanded = false
+
+    var body: some View {
+        let on = model.isSwitchGameOn(url)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 12) {
+                Image(nsImage: NSWorkspace.shared.icon(forFile: url.path)).resizable().frame(width: 44, height: 44)
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text(SwitchGames.title(of: url)).font(.headline)
+                        Text("SWITCH").font(.caption2.bold()).padding(.horizontal, 5).padding(.vertical, 1)
+                            .background(Capsule().fill(.secondary.opacity(0.2)))
+                    }
+                    Label(on ? "NS2 Bridge's controllers, gyro and HD rumble in this game"
+                             : "Off: this game doesn't see NS2 Bridge's controllers",
+                          systemImage: on ? "checkmark.circle.fill" : "circle")
+                        .font(.caption).foregroundStyle(on ? .green : .secondary)
+                }
+                Spacer()
+                Button { expanded.toggle() } label: { Image(systemName: expanded ? "chevron.up" : "info.circle") }
+                    .buttonStyle(.borderless).help("Details")
+                Toggle("Controllers", isOn: Binding(get: { on }, set: { model.setSwitchGame(url, on: $0) }))
+                    .toggleStyle(.switch).labelsHidden().help("Use NS2 Bridge's controllers in this game")
+                Button { model.launchPlain(url) } label: { Label("Play", systemImage: "play.fill") }
+                    .buttonStyle(.borderedProminent)
+            }
+            if expanded {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Every connected controller is a player, numbered as in NS2 Bridge, with the buttons where a Switch has them. The Switch 2 Pro brings its gyro and plays the game's HD rumble; GameCube and N64 controllers rumble too. Works however you open the game (Finder, Dock, NX2Apple); reopen it after turning this on or off.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    ForEach(model.analyses[url.path]?.findings ?? [], id: \.self) { f in
+                        Text("• \(f)").font(.caption.monospaced()).textSelection(.enabled)
+                    }
+                    Text("Quit a game with ⌘Q: holding Home to quit only works with controllers the game reads itself.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    HStack {
+                        Button("Show settings file") {
+                            if let id = SwitchGames.titleID(of: url) {
+                                let f = SwitchGames.settingsFile(titleID: id)
+                                NSWorkspace.shared.activateFileViewerSelecting([FileManager.default.fileExists(atPath: f.path) ? f : f.deletingLastPathComponent()])
+                            }
+                        }
+                        Button("Remove from list", role: .destructive) { model.removeGame(url) }
+                    }
+                    .buttonStyle(.borderless).font(.caption).padding(.top, 2)
+                }
+                .padding(.leading, 56)
+            }
+        }
+        .padding(12)
+        .background(RoundedRectangle(cornerRadius: 10).fill(.quaternary))
+    }
+}
+
+/// Switch games as a group: automatic for every game found, and what's running.
+struct SwitchGamesSettings: View {
+    @Environment(BridgeModel.self) private var model
+
+    var body: some View {
+        @Bindable var model = model
+        VStack(alignment: .leading, spacing: 4) {
+            Toggle("Use NS2 Bridge's controllers in every Switch game found (NX2Apple, nxnative)", isOn: $model.switchGamesAutomatic)
+            Text(model.switchGamesRunning > 0
+                 ? "\(model.switchGamesRunning) Switch game\(model.switchGamesRunning == 1 ? "" : "s") running with NS2 Bridge's controllers now."
+                 : "Switch games in Applications are found by themselves. A game you turn off or on above keeps your choice.")
+                .font(.caption).foregroundStyle(.secondary)
+            if let e = model.switchGameError {
+                Label(e, systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.orange)
+            }
+        }
+        .padding(.top, 4)
+    }
+}
+
 /// Step-by-step confirmation for the game that was just launched.
 struct LiveCheck: View {
     @Environment(BridgeModel.self) private var model
@@ -175,18 +252,20 @@ struct LiveCheck: View {
             }
             step(session.launched, "Game launched")
             step(session.helperLoaded != nil,
-                 session.helperLoaded.map { "Rumble helper attached (SDL\($0))" } ?? "Rumble helper attaching…",
+                 session.helperLoaded.map { "Helper attached (SDL\($0))" } ?? "Helper attaching…",
                  failed: session.timedOut && session.helperLoaded == nil,
-                 failText: "Helper didn't attach — try Check again, or make a rumble-ready copy.")
-            step(session.rumbleSeen,
-                 session.rumbleSeen ? "Game rumble received — working ✓" : "Now do something in the game that should rumble…",
-                 pending: session.helperLoaded != nil)
+                 failText: "Helper didn't attach — try Check again, or install the helper into the game.")
+            if session.rumbles {
+                step(session.rumbleSeen,
+                     session.rumbleSeen ? "Game rumble received — working ✓" : "Now do something in the game that should rumble…",
+                     pending: session.helperLoaded != nil)
+            }
             if let e = model.lastGameRumble {
                 Text(String(format: "Last request: low %.0f%%  high %.0f%%  %d ms  ·  %d total",
                             e.low * 100, e.high * 100, e.durationMs, model.gameRumbleEvents))
                     .font(.caption.monospaced()).foregroundStyle(.secondary)
             }
-            if session.helperLoaded != nil, !session.rumbleSeen {
+            if session.rumbles, session.helperLoaded != nil, !session.rumbleSeen {
                 Text("Nothing yet? Check the game's own rumble setting is on (recompiled ports usually have one under controls or input).")
                     .font(.caption).foregroundStyle(.secondary)
             }

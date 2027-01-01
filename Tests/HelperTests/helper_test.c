@@ -20,6 +20,7 @@ typedef struct {
     uint32_t buttons;
     float accel[3], gyro[3];
     int sensor_events;
+    int present, open;
     void *userdata;
     void (*update)(void *);
     void *rumble;
@@ -27,6 +28,14 @@ typedef struct {
 extern fake_state_t *fake_state(void);
 extern void fake_rumble(uint16_t lo, uint16_t hi);
 extern int SDL_PollEvent(void *event);          // from the fake SDL; the helper rewires this call to its wrapper
+#ifdef FAKE_SDL3
+#define SDL(three, two) three
+#else
+#define SDL(three, two) two
+#endif
+extern int SDL(SDL_RumbleGamepad, SDL_GameControllerRumble)(void *, uint16_t, uint16_t, uint32_t);
+extern int SDL(SDL_RumbleJoystick, SDL_JoystickRumble)(void *, uint16_t, uint16_t, uint32_t);
+extern int16_t SDL(SDL_GetGamepadAxis, SDL_GameControllerGetAxis)(void *, int);
 
 static int failures;
 #define CHECK(cond, ...) do { if (!(cond)) { printf("FAIL: " __VA_ARGS__); printf("\n"); failures++; } } while (0)
@@ -46,11 +55,19 @@ static ssize_t receive(const char *magic, uint8_t *buf, size_t len) {
 
 static void put(uint8_t *p, const void *v, size_t n) { memcpy(p, v, n); }
 
+/// The next rumble packet must say exactly this.
+static void expect_rumble(const char *what, uint16_t lo, uint16_t hi, uint32_t ms, uint64_t device) {
+    uint8_t b[64] = {0}, want[22] = "NS2R";
+    uint16_t product = 0x2069;
+    put(want + 4, &lo, 2); put(want + 6, &hi, 2); put(want + 8, &ms, 4); put(want + 12, &product, 2); put(want + 14, &device, 8);
+    CHECK(receive("NS2R", b, sizeof b) >= 23 && !memcmp(b, want, sizeof want), "%s: rumble not forwarded as asked", what);
+}
+
 static void send_state(void) {
     uint8_t p[6 + 52] = {'N', 'S', '2', 'V', 1, 1};
     uint8_t *e = p + 6;
     uint16_t product = 0x2069;
-    uint32_t buttons = 1u << 0 | 1u << 11;                       // south, d-pad up
+    uint32_t buttons = 1u << 0 | 1u << 11 | 1u << 17;            // south, d-pad up, GR
     int16_t axes[6] = {1000, -2000, 3000, -4000, -32768, 32767};
     float accel[3] = {0, 9.80665f, 1.8f}, gyro[3] = {0.1f, 0.2f, 0.3f};
     uint64_t us = 5000000;
@@ -86,32 +103,48 @@ int main(int argc, char **argv) {
     SDL_PollEvent(NULL);
     CHECK(s->attached == 1, "attached %d times, expected 1", s->attached);
     CHECK(s->product == 0x2069, "product %04X", s->product);
-    CHECK(s->nbuttons == 16 && s->naxes == 6, "buttons %u axes %u", s->nbuttons, s->naxes);
+    CHECK(s->nbuttons == 18 && s->naxes == 6, "buttons %u axes %u", s->nbuttons, s->naxes);
     CHECK(s->axes[0] == 1000 && s->axes[1] == -2000 && s->axes[3] == -4000 && s->axes[4] == -32768 && s->axes[5] == 32767,
           "axes %d %d %d %d %d %d", s->axes[0], s->axes[1], s->axes[2], s->axes[3], s->axes[4], s->axes[5]);
-    CHECK(s->buttons == (1u << 0 | 1u << 11), "buttons %04X", s->buttons);
+    CHECK(s->buttons == (1u << 0 | 1u << 11 | 1u << 17), "buttons %04X", s->buttons);
 #ifdef FAKE_SDL3
     CHECK(s->nsensors == 2, "sensors %u, expected 2 (SDL3 virtual sensors)", s->nsensors);
     CHECK(s->sensor_events >= 2 && fabsf(s->accel[1] - 9.80665f) < 1e-4f && fabsf(s->gyro[2] - 0.3f) < 1e-6f,
           "motion: %d events, accel y %.3f, gyro z %.3f", s->sensor_events, s->accel[1], s->gyro[2]);
 #endif
 
-    // 2. The game rumbles the virtual gamepad: the helper forwards it to NS2 Bridge for the Bluetooth controller.
+    // 2. The game rumbles: the virtual gamepad (→ the Bluetooth controller), then a USB one through SDL's two calls.
     fake_rumble(0x4000, 0x8000);
-    ssize_t n = receive("NS2R", buf, sizeof buf);
-    CHECK(n >= 23, "no rumble packet");
-    if (n >= 23) {
-        uint16_t lo, hi, product; uint32_t ms; uint64_t device;
-        memcpy(&lo, buf + 4, 2); memcpy(&hi, buf + 6, 2); memcpy(&ms, buf + 8, 4);
-        memcpy(&product, buf + 12, 2); memcpy(&device, buf + 14, 8);
-        CHECK(lo == 0x4000 && hi == 0x8000 && ms == 0, "rumble %04X %04X %u ms", lo, hi, ms);
-        CHECK(product == 0x2069 && device == UINT64_MAX, "rumble target %04X device %llx", product, (unsigned long long)device);
+    expect_rumble("virtual gamepad", 0x4000, 0x8000, 0, UINT64_MAX);
+    int pad;
+    SDL(SDL_RumbleGamepad, SDL_GameControllerRumble)(&pad, 0x1000, 0x2000, 250);
+    expect_rumble("gamepad call", 0x1000, 0x2000, 250, 77);
+    SDL(SDL_RumbleJoystick, SDL_JoystickRumble)(&pad, 0x3000, 0x5000, 400);
+    expect_rumble("joystick call", 0x3000, 0x5000, 400, 77);
+
+    // Sticks are rescaled with the calibration from the game's settings file (written by scripts/helper-test.sh).
+    int x = SDL(SDL_GetGamepadAxis, SDL_GameControllerGetAxis)(&pad, 0), y = SDL(SDL_GetGamepadAxis, SDL_GameControllerGetAxis)(&pad, 1);
+    CHECK(x == 16383 && y == -16384, "stick %d %d, want 16383 -16384 (settings file not read, or not rescaled)", x, y);
+    uint8_t event[128] = {0};
+    int16_t *value = (int16_t *)(event + SDL(24, 16));
+    *value = 10500;
+    SDL_PollEvent(event);
+    CHECK(*value == 16383, "stick event %d, want 16383", *value);
+
+    // The game restarts SDL, then closes every joystick it finds: each time one new gamepad, and no old one left over.
+    for (int restart = 1; restart >= 0; restart--) {
+        s->open = 0;
+        if (restart) s->present = 0;
+        send_state();
+        usleep(100000);
+        SDL_PollEvent(NULL);
+        CHECK(s->present == 1 && s->open && s->attached == 3 - restart, "%s: %d gamepads, attached %d times", restart ? "SDL restarted" : "handle closed", s->present, s->attached);
     }
 
     // 3. Updates stop (controller off, out of range, NS2 Bridge quit): the gamepad is detached after a second.
     usleep(1300000);
     SDL_PollEvent(NULL);
-    CHECK(s->detached == 1 && s->closed == 1, "detached %d closed %d after updates stopped", s->detached, s->closed);
+    CHECK(!s->present && !s->open, "%d gamepads, handle open %d after updates stopped", s->present, s->open);
 
     printf("%s: helper virtual gamepad (%s)\n", failures ? "FAIL" : "PASS",
 #ifdef FAKE_SDL3

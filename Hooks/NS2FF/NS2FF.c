@@ -43,6 +43,8 @@ typedef struct NS2FF {
     UInt32 magnitude;                  // 0…10000, from the current effect
     UInt32 gain;                       // 0…10000, device gain
     int playing;
+    uint64_t until;                    // when the effect now playing is over (0: when it is stopped)
+    UInt32 duration, iterations;       // of the current effect: microseconds, times (FF_INFINITE: until stopped)
     int sock;
     struct sockaddr_in dest;
 } NS2FF;
@@ -57,7 +59,10 @@ static void send_level(NS2FF *me) {
     double level = me->playing ? (double)me->magnitude / 10000.0 * (double)me->gain / 10000.0 : 0;
     if (level > 1) level = 1;
     uint16_t v = (uint16_t)(level * 65535.0 + 0.5);
-    uint32_t ms = 0;                               // SDL stops the effect itself when its duration ends
+    // The device ends a timed effect itself (nobody sends a stop); 0 = until the next packet.
+    uint64_t total = ((uint64_t)me->duration * me->iterations + 999) / 1000;
+    uint32_t ms = me->duration == FF_INFINITE || me->iterations == FF_INFINITE || total > UINT32_MAX ? 0 : (uint32_t)total;
+    me->until = me->playing && ms ? clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + (uint64_t)ms * 1000000 : 0;
     uint8_t p[23] = {'N', 'S', '2', 'R'};
     memcpy(p + 4, &v, 2);
     memcpy(p + 6, &v, 2);
@@ -66,6 +71,12 @@ static void send_level(NS2FF *me) {
     memcpy(p + 14, &me->deviceID, 8);
     p[22] = 0xFF;
     sendto(me->sock, p, sizeof p, 0, (const struct sockaddr *)&me->dest, sizeof me->dest);
+}
+
+/// A timed effect ends in NS2 Bridge; here only the clock says so.
+static int is_playing(NS2FF *me) {
+    if (me->until && clock_gettime_nsec_np(CLOCK_UPTIME_RAW) >= me->until) me->playing = 0;
+    return me->playing;
 }
 
 static UInt32 magnitude_of(CFUUIDRef type, FFEFFECT *e) {
@@ -173,9 +184,10 @@ static HRESULT f_DownloadEffect(void *self, CFUUIDRef type, FFEffectDownloadID *
     NS2FF *me = FROM_FF(self);
     if (pid && *pid == 0) *pid = 1;                               // a single effect slot is all rumble needs
     if (e && (flags & FFEP_TYPESPECIFICPARAMS)) me->magnitude = magnitude_of(type, e);
+    if (e && (flags & FFEP_DURATION)) me->duration = e->dwDuration;
     if (e && (flags & FFEP_GAIN)) me->gain = e->dwGain ? e->dwGain : 10000;
-    if (flags & FFEP_START) me->playing = 1;
-    if (!(flags & FFEP_NODOWNLOAD) && (me->playing || (flags & FFEP_START))) send_level(me);
+    if (flags & FFEP_START) { me->playing = 1; me->iterations = 1; me->until = 0; }
+    if (!(flags & FFEP_NODOWNLOAD) && is_playing(me)) send_level(me);
     return FF_OK;
 }
 
@@ -186,7 +198,7 @@ static HRESULT f_Escape(void *self, FFEffectDownloadID id, FFEFFESCAPE *esc) {
 
 static HRESULT f_GetEffectStatus(void *self, FFEffectDownloadID id, FFEffectStatusFlag *status) {
     (void)id;
-    if (status) *status = FROM_FF(self)->playing ? FFEGES_PLAYING : 0;
+    if (status) *status = is_playing(FROM_FF(self)) ? FFEGES_PLAYING : 0;
     return FF_OK;
 }
 
@@ -209,7 +221,7 @@ static HRESULT f_GetCapabilities(void *self, FFCAPABILITIES *c) {
 
 static HRESULT f_GetState(void *self, ForceFeedbackDeviceState *s) {
     if (!s) return FFERR_INVALIDPARAM;
-    s->dwState = FFGFFS_ACTUATORSON | FFGFFS_POWERON | (FROM_FF(self)->playing ? 0 : FFGFFS_STOPPED);
+    s->dwState = FFGFFS_ACTUATORSON | FFGFFS_POWERON | (is_playing(FROM_FF(self)) ? 0 : FFGFFS_STOPPED);
     s->dwLoad = 0;
     return FF_OK;
 }
@@ -222,14 +234,14 @@ static HRESULT f_SendCommand(void *self, FFCommandFlag cmd) {
 
 static HRESULT f_SetProperty(void *self, FFProperty prop, void *value) {
     NS2FF *me = FROM_FF(self);
-    if (prop == FFPROP_FFGAIN && value) { me->gain = *(UInt32 *)value; if (me->playing) send_level(me); }
+    if (prop == FFPROP_FFGAIN && value) { me->gain = *(UInt32 *)value; if (is_playing(me)) send_level(me); }
     return FF_OK;
 }
 
 static HRESULT f_StartEffect(void *self, FFEffectDownloadID id, FFEffectStartFlag mode, UInt32 iterations) {
-    (void)id; (void)mode; (void)iterations;
+    (void)id; (void)mode;
     NS2FF *me = FROM_FF(self);
-    me->playing = 1; send_level(me);
+    me->playing = 1; me->iterations = iterations ? iterations : 1; send_level(me);
     return FF_OK;
 }
 

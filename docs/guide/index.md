@@ -18,9 +18,10 @@ sidebar or in Setup.
 | [Getting started](getting-started.md) | Install, first launch, the welcome tour |
 | [Controllers and players](controllers.md) | Player numbers, profiles, the menu bar, turning controllers off |
 | [Games](games.md) | Rumble, stick range and Bluetooth controllers in SDL games |
+| [Switch games](switch-games.md) | Every controller, gyro and HD rumble in NX2Apple and nxnative games |
 | [Emulators](emulators.md) | Buttons, triggers and gyro over DSU (CemuHook) |
 | [Bluetooth](bluetooth.md) | Connecting wirelessly, the Speed setting, reconnecting |
 
 Every tab: [Players & Profiles / Controller](controllers.md) · [Calibrate Sticks](calibration.md) ·
-[Haptics](haptics.md) · [Games](games.md) · [Motion](motion.md) · [Wireless](bluetooth.md) · [Battery](battery.md) ·
+[Haptics](haptics.md) · [Games](games.md) ([Switch games](switch-games.md)) · [Motion](motion.md) · [Wireless](bluetooth.md) · [Battery](battery.md) ·
 [Button Test](button-test.md) · [Latency Test](latency.md) · [Diagnostics](diagnostics.md) · [Setup](setup.md)

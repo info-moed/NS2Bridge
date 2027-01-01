@@ -52,8 +52,6 @@ public struct ControllerState: Sendable {
     public var buttons: ProButtons     // bytes 3..5
     public var left: Stick             // bytes 6..8
     public var right: Stick            // bytes 9..11
-    public var motionLength: Int       // byte 15 (observed 30)
-    public var motion: [UInt8]         // bytes 16..<16+len, packed format — not yet decoded
     public var millivolts: Int?        // report 0x05 only
 
     public static let reportID: UInt8 = 0x09
@@ -74,9 +72,6 @@ public struct ControllerState: Sendable {
         buttons = ProButtons(rawValue: UInt32(r[3]) | UInt32(r[4]) << 8 | UInt32(r[5]) << 16)
         left = ControllerState.stick(r, 6)
         right = ControllerState.stick(r, 9)
-        motionLength = Int(r[15])
-        let end = min(r.count, 16 + motionLength)
-        motion = end > 16 ? Array(r[16..<end]) : []
     }
 
     static func stick(_ b: [UInt8], _ o: Int) -> Stick {
@@ -107,7 +102,7 @@ public enum SDLMapping {
          "leftshoulder:b12", "lefttrigger:b13", "back:b14", "leftstick:b15",
          "guide:b16", "misc1:b17", "paddle1:b18", "paddle2:b19", "misc2:b20",
          "leftx:a0", "lefty:a1~", "rightx:a2", "righty:a3~",
-         "platform:Mac OS X"]).joined(separator: ",") + ","
+         "platform:Mac OS X", "face:abxy"]).joined(separator: ",") + ","   // face: or sdl2-compat swaps A/B and X/Y by itself
     }
 }
 

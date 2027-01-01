@@ -31,6 +31,19 @@ with rumble, gyro and analog triggers, in games and emulators.
 > **Unofficial.** Not affiliated with or endorsed by Nintendo, Microsoft or Apple. See [LEGAL.md](LEGAL.md).
 > Native Swift app, no drivers to install, no account, no telemetry. Free and open source (MIT).
 
+## New in 1.0.1
+
+- **[Switch games on the Mac](docs/guide/switch-games.md)** (NX2Apple, nxnative): every connected controller is a
+  player, with native Switch buttons, the Pro's gyro and the game's HD rumble.
+- **[Feel the game's sound](docs/guide/haptics.md#feel-the-games-sound):** vibration made from the game's sound, on top
+  of the game's own. Off until you turn it on in the **Haptics** tab.
+- **Battery:** the right percentage for the Switch 2 Pro and GameCube controllers (a full Pro showed 21%).
+- **Games tab:** works without Apple's developer tools, adds and removes its helper more safely, and A/B and X/Y are no
+  longer swapped in games with newer versions of SDL.
+- **Many fixes** for Bluetooth, motion, calibration, and vibration that didn't stop.
+
+Every change, and what isn't tried on a real controller yet: **[CHANGELOG.md](CHANGELOG.md)**.
+
 ## Why
 
 - A **Switch 2 Pro** or **Switch 2 NSO GameCube** controller plugged into a Mac **sends nothing** until
@@ -39,6 +52,8 @@ with rumble, gyro and analog triggers, in games and emulators.
   GameCube's sticks at only ~60% of their travel, and in some games (e.g. BattleShip) is told to switch
   off the driver the **N64** controller needs, so its input goes haywire. NS2 Bridge fixes all three.
 - Emulators want gyro over DSU (CemuHook). NS2 Bridge serves every connected controller that way.
+- **Switch games packed for the Mac** (NX2Apple, nxnative) don't see these controllers at all. NS2 Bridge plugs
+  them straight into the game's engine: every controller as a Switch player, with gyro and HD rumble.
 
 ## What works
 
@@ -50,8 +65,10 @@ with rumble, gyro and analog triggers, in games and emulators.
 | All buttons, sticks (+ GameCube analog triggers) | ✅ 21 buttons | ✅ 16 buttons, analog L/R | ✅ 17 buttons |
 | Rumble tests in the app | ✅ HD Rumble 2, both motors/bands | ✅ | ✅ |
 | **Rumble in games** (helper: SDL2 and SDL3) | ✅ Wave Race 64 Recomp, BattleShip | ✅ BattleShip | ✅ Wave Race 64 Recomp, BattleShip |
+| **Vibration from the game's sound**, on top of the game's own (off by default) | 🧪 | 🧪 | 🧪 |
 | Full stick range in games (NS2 Bridge's calibration applied) | 🧪 | ✅ (was ~60%) | ✅ (SDL's own driver) |
 | Bluetooth | ✅ input and gyro, **133 reports/s** (7.5 ms) | ✅ (7.5 ms setting 🧪) | 🧪 (pair in macOS settings) |
+| **Switch games** (NX2Apple, nxnative): native Switch buttons, gyro, HD rumble | ✅ Paper Mario: TTYD (input, gyro; rumble 🧪) | 🧪 | 🧪 |
 | **Games over Bluetooth** (helper's virtual gamepad, like Steam Input) | ✅ BattleShip (with gyro), Wave Race 64 Recomp | 🧪 | — (macOS shows it to games itself) |
 | Turn off to save battery (wireless) | 🧪 | ✅ | 🧪 |
 | Gyro / accelerometer (+ live 3D view) | ✅ USB and Bluetooth | — (none) | — (none) |
@@ -75,7 +92,9 @@ And for every controller:
 - 🧪 Rumble with no changes to games (macOS force-feedback plug-in): works in a test harness, not yet
   confirmed in a real game.
 - **Demo mode:** explore every tab with two recorded controllers, no hardware needed. ✅
-- ❌ Native Mac games that use Apple's GameController framework: that needs a DriverKit driver, which
+- **Switch games:** NX2Apple and nxnative games in Applications appear by themselves, on from the start;
+  one switch per game. The app isn't changed. ✅ ([guide](docs/guide/switch-games.md))
+- ❌ Other native Mac games that use Apple's GameController framework: that needs a DriverKit driver, which
   needs a paid Apple Developer account.
 
 ## Quick start
@@ -85,7 +104,7 @@ And for every controller:
    Anyway** (it isn't signed with a paid Apple Developer ID). Or with Homebrew: `brew install --cask info-moed/tap/ns2bridge`.
 2. **Connect** a controller with a USB-C **data** cable, or over Bluetooth from the **Wireless** tab.
 3. **Play:** emulators read it over DSU (gyro, analog triggers); SDL games get rumble and Bluetooth controllers when
-   launched from the **Games** tab. The welcome tour walks you through it.
+   launched from the **Games** tab; Switch games from NX2Apple or nxnative get every controller by themselves. The welcome tour walks you through it.
 
 No controller at hand? **Setup → Demo mode** plays back two recorded controllers.
 
@@ -94,7 +113,7 @@ No controller at hand? **Setup → Demo mode** plays back two recorded controlle
 | For | Read |
 |---|---|
 | Everyone | [Getting started](docs/guide/getting-started.md) · [User guide](docs/guide/index.md) (every tab) · [Install and uninstall](docs/INSTALL.md) |
-| Playing | [Games](docs/guide/games.md) · [Emulators (DSU)](docs/guide/emulators.md) · [Bluetooth](docs/guide/bluetooth.md) |
+| Playing | [Games](docs/guide/games.md) · [Switch games](docs/guide/switch-games.md) · [Emulators (DSU)](docs/guide/emulators.md) · [Bluetooth](docs/guide/bluetooth.md) |
 | Help | [Troubleshooting](docs/reference/troubleshooting.md) · [FAQ](docs/reference/faq.md) · [Compatibility](docs/reference/compatibility.md) · [Support](SUPPORT.md) |
 | Details | [Privacy](docs/reference/privacy.md) · [Settings and files](docs/reference/settings-and-files.md) · [Glossary](docs/reference/glossary.md) |
 | Developers | [For developers](docs/DEVELOPMENT.md) · [Architecture](docs/ARCHITECTURE.md) · [Controller protocol](docs/PROTOCOL.md) · [Helper protocol](docs/reference/helper-protocol.md) · [Research evidence](research/) · [Contributing](CONTRIBUTING.md) |
@@ -109,7 +128,7 @@ swift test                      # unit tests, no controller needed
 ./scripts/build-app.sh          # → build/NS2 Bridge.app (universal, ad-hoc signed)
 ```
 
-Requires macOS 15+ and Xcode 16+ (or its command-line tools). No Apple Developer account.
+Requires macOS 15+ and Xcode 16+ (its command-line tools alone aren't enough). No Apple Developer account.
 
 ## Contributing
 

@@ -27,8 +27,9 @@ enum SDLLoginAgent {
         }
         let quote = { (s: String) in "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'" }
         let script = "#!/bin/sh\n# Written by NS2 Bridge: restores its SDL settings for games opened from Finder after login.\n"
+            // Not for a download macOS runs from a temporary folder: that one is gone after a restart.
+            + (Bundle.main.bundlePath.contains("/AppTranslocation/") ? "" : "[ -d \(quote(Bundle.main.bundlePath)) ] || exit 0          # NS2 Bridge was deleted\n")
             + environment.map { "/bin/launchctl setenv \($0.0) \(quote($0.1))" }.joined(separator: "\n") + "\n"
-            + "/bin/launchctl unsetenv SDL_JOYSTICK_HIDAPI\n"
         let plist: [String: Any] = ["Label": label, "ProgramArguments": ["/bin/sh", scriptURL.path], "RunAtLoad": true]
         do {
             try fm.createDirectory(at: scriptURL.deletingLastPathComponent(), withIntermediateDirectories: true)

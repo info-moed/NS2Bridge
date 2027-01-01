@@ -4,7 +4,7 @@ Thanks for helping! NS2 Bridge is a small project, and the most useful contribut
 
 - **Compatibility reports.** Tried a game or emulator? Open a *Compatibility report* issue, whether it worked
   or not. These feed the [compatibility list](docs/reference/compatibility.md).
-- **Bug reports with a diagnostics report attached** (Diagnostics tab → *Export Diagnostics Report…*).
+- **Bug reports with a diagnostics report attached** (menu bar → Help → *Export Diagnostics Report…*).
 - **Protocol findings** backed by evidence (see "Protocol facts" below).
 - **Documentation fixes**: anything that confused you is worth fixing.
 - **Code.**
@@ -14,20 +14,24 @@ Questions go to [Discussions](https://github.com/info-moed/NS2Bridge/discussions
 
 ## Building and testing
 
-You need macOS 15 or later and Xcode 16 or later (or its command-line tools). No Apple Developer account.
+You need macOS 15 or later and Xcode 16 or later (its command-line tools alone aren't enough). No Apple Developer
+account.
 
 ```bash
 swift test                    # unit tests (no controller needed)
+./scripts/helper-test.sh      # the game helper against stand-ins for SDL and a Switch game's engine
+./scripts/link-test.sh        # connecting and changing controllers, with stand-ins for USB and Bluetooth
 ./scripts/build-app.sh        # builds "build/NS2 Bridge.app" (app, game helper, force-feedback plug-in)
 open "build/NS2 Bridge.app"
 ```
 
-More in [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md): the test tools (`scripts/sdl-check.sh`, `scripts/vpad-check.sh`),
-the research channel for live Bluetooth work, and hard-won facts about macOS, SDL and the controllers.
+More in [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md): the test tools (`scripts/sdl-check.sh`)
+and hard-won facts about macOS, SDL and the controllers.
 
 ### Before you open a pull request
 
-- `swift test` passes, and the helper and plug-in build without warnings (`./scripts/build-app.sh`).
+- `swift test`, `./scripts/helper-test.sh` and `./scripts/link-test.sh` pass, and the helper and plug-in build without
+  warnings (`./scripts/build-app.sh`).
 - New logic has a unit test where it can (parsing, encoding, routing, calibration). Hardware behavior that can't
   be unit-tested is described in the pull request with what you measured.
 - Docs are updated: user-visible changes in the README or the guide; protocol changes in `docs/PROTOCOL.md`;
@@ -44,9 +48,10 @@ Every fact in [docs/PROTOCOL.md](docs/PROTOCOL.md) carries a marker:
 - **📚 Documented**: from a public source, linked.
 - **❓ Unknown**: say so rather than guess.
 
-Controller captures (`.ns2cap`) can contain the controller's **serial number** in some reports. Only commit
-captures of input reports, check them first, and never commit flash-read replies. The `.gitignore` keeps
-captures out of the repository except the reviewed ones in `research/captures/`.
+Controller captures (`.ns2cap`) hold input reports only, but recordings made with NS2 Bridge 1.0.0 can contain an N64
+controller's **Bluetooth address**, and `ns2probe` can print a **serial number**. Check what you commit, and never
+commit flash-read replies. The `.gitignore` keeps captures out of the repository except the reviewed ones in
+`research/captures/`.
 
 ## Code
 

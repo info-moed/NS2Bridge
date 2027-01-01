@@ -5,7 +5,6 @@ import Foundation
 /// performs the Switch 1 USB handshake, so it streams input report 0x30 at ~100–125 Hz by itself.
 public enum ClassicDevice {
     public static let n64 = 0x2019
-    public static let names: [Int: String] = [n64: "N64 Controller"]
 }
 
 /// NSO N64 controller buttons, decoded from the Pro-Controller-layout bytes 3–5 of report 0x30
@@ -92,9 +91,9 @@ public enum Switch1Rumble {
 
     /// amplitude 0…1 → encoded amplitude index 0…100 (log curve from the reverse-engineering notes).
     static func ampIndex(_ amp: Double) -> Int {
-        guard amp > 0 else { return 0 }
+        guard amp > 0.01 else { return 0 }                     // the engine stops there: its last frames must be neutral
         let a = min(1, amp)
-        let v = a > 0.23 ? log2(a * 8.7) * 32 : (a > 0.12 ? log2(a * 17) * 16 : log2(a * 17) * 16)
+        let v = a > 0.23 ? log2(a * 8.7) * 32 : (a > 0.12 ? log2(a * 17) * 16 : log2(a * 120) * 4)
         return max(0, min(100, Int(v.rounded())))
     }
 

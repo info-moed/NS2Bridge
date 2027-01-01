@@ -8,10 +8,10 @@ nav_order: 2
 
 ## The menu bar
 
-Each connected controller gets a colored pill in the menu bar: its short name (**PC2** Switch 2 Pro, **GC**
-GameCube, **N64**), player number and battery. Click a pill for its menu; **double-click** to turn a wireless
-controller off. With no controller connected, a plain icon takes their place. If the pills don't fit (for
-example behind the camera notch), NS2 Bridge says so in the window.
+Each connected controller gets a pill in the menu bar: its short name (**PC2** Switch 2 Pro, **GC** GameCube, **N64**)
+in its player's color. Click a pill for its menu, which starts with the player number and the battery;
+**double-click** to turn a wireless controller off. With no controller connected, a plain icon takes their place. If
+the pills don't fit (for example behind the camera notch), NS2 Bridge says so in the window.
 
 ## Controller tab: live view
 
@@ -42,4 +42,5 @@ A profile holds stick calibration, deadzones and vibration settings for one type
   family) or its Bluetooth address (N64). Two Pro Controllers can have different settings.
 - The selected profile (●) in each section is the starting point for controllers connecting for the first time.
 - **Add profile** copies the active one under a new name; **Rename** and **Delete** do what they say.
+  The starting profile (●) can't be deleted; choose another one first.
 - Switch profiles per game or per person with the profile menu next to each controller.

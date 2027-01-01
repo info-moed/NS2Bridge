@@ -44,18 +44,10 @@ extension Report05 {
         var r = [UInt8](repeating: 0, count: 64)
         r[0] = id
         r[1] = s.counter
-        let table: [(Int, UInt8, ProButtons)] = [
-            (5, 0x01, .y), (5, 0x02, .x), (5, 0x04, .b), (5, 0x08, .a), (5, 0x40, .r), (5, 0x80, .zr),
-            (6, 0x01, .minus), (6, 0x02, .plus), (6, 0x04, .rightStick), (6, 0x08, .leftStick),
-            (6, 0x10, .home), (6, 0x20, .capture), (6, 0x40, .c),
-            (7, 0x01, .dpadDown), (7, 0x02, .dpadUp), (7, 0x04, .dpadRight), (7, 0x08, .dpadLeft),
-            (7, 0x40, .l), (7, 0x80, .zl),
-            (8, 0x01, .gr), (8, 0x02, .gl),
-        ]
-        for (byte, mask, button) in table where s.buttons.contains(button) { r[byte] |= mask }
+        for (byte, mask, button) in buttons where s.buttons.contains(button) { r[byte] |= mask }
         r[11...13] = r09[6...8]                                         // sticks: same 12-bit packing
         r[14...16] = r09[9...11]
-        let mv = UInt16(3500 + 70 * s.batteryLevel)                     // a plausible cell voltage for the level
+        let mv = UInt16(2888 + 70 * s.batteryLevel)                     // the raw value for a plausible cell voltage
         r[32] = UInt8(mv & 0xFF); r[33] = UInt8(mv >> 8)
         func put(_ v: Double, _ o: Int) {
             let i = Int16(max(-32768, min(32767, v.rounded())))

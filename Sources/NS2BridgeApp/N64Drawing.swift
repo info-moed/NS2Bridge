@@ -53,10 +53,10 @@ struct N64Drawing: View {
             .position(x: x, y: y)
     }
 
-    private func round(_ t: String, _ b: N64Buttons, x: CGFloat, y: CGFloat, w: CGFloat, h: CGFloat, color: Color = .gray) -> some View {
+    private func round(_ t: String, _ b: N64Buttons, x: CGFloat, y: CGFloat, w: CGFloat, h: CGFloat) -> some View {
         Text(t).font(.system(size: 11, weight: .bold))
             .frame(width: w, height: h)
-            .background(Capsule().fill(lit(b) ? Color.accentColor : color.opacity(0.35)))
+            .background(Capsule().fill(lit(b) ? Color.accentColor : Color.gray.opacity(0.35)))
             .foregroundStyle(lit(b) ? .white : .primary)
             .position(x: x, y: y)
     }

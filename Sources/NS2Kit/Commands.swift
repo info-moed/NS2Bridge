@@ -4,19 +4,14 @@ import Foundation
 public enum NS2Device {
     public static let vendorID = 0x057E
     public static let proController2 = 0x2069
-    public static let joyCon2R = 0x2066
-    public static let joyCon2L = 0x2067
     public static let gameCubeNSO = 0x2073
 
     public static let names: [Int: String] = [
         proController2: "Switch 2 Pro Controller",
-        joyCon2R: "Joy-Con 2 (R)",
-        joyCon2L: "Joy-Con 2 (L)",
         gameCubeNSO: "NSO GameCube Controller",
     ]
 
     /// USB interface numbers — measured on this Mac via ioreg (0x2069, bcdDevice 0x0201).
-    public static let hidInterface = 0      // HID class, claimed by Apple's AppleUserHIDDevice
     public static let vendorInterface = 1   // class 0xFF, no driver bound → ours
 }
 

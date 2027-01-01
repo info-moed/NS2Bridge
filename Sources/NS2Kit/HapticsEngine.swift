@@ -1,7 +1,7 @@
 import Foundation
 
 /// One actuator (LRA) target. Each LRA plays two bands at once, like XInput's strong/weak motors:
-/// `low` / `high` are strengths 0…1; `lowFreq` / `highFreq` are raw 10-bit pitch codes (Hz mapping undocumented).
+/// `low` / `high` are strengths 0…1; `lowFreq` / `highFreq` are raw 10-bit pitch codes (see `SwitchVibration.pitchCode`).
 public struct HapticLevel: Equatable, Sendable {
     public var low: Double
     public var high: Double
@@ -26,23 +26,23 @@ public struct HapticLevel: Equatable, Sendable {
     func scaled(_ k: Double) -> HapticLevel {
         HapticLevel(low: low * k, high: high * k, lowFreq: lowFreq, highFreq: highFreq)
     }
-}
 
-/// Converts a level into the 5-byte HD Rumble 2 payload for one actuator.
-public protocol HapticEncoder: Sendable {
-    func encode(_ level: HapticLevel) -> [UInt8]
+    /// Both at once; a band that already plays keeps its pitch.
+    func adding(_ x: HapticLevel) -> HapticLevel {
+        HapticLevel(low: low + x.low, high: high + x.high,
+                    lowFreq: low > 0 ? lowFreq : x.lowFreq, highFreq: high > 0 ? highFreq : x.highFreq)
+    }
 }
 
 /// HD Rumble 2 payload: four 10-bit fields packed into 5 bytes —
 /// hi_freq | hi_amp | lo_freq | lo_amp (LSB-first). Source: SDL EncodeHDRumble + Linux hid-nintendo v12.
-public struct HDRumble2Encoder: HapticEncoder {
+public enum HDRumble2Encoder {
     /// Amplitude ceiling (of 1023). The kernel patch caps at 450: higher levels may damage the controller.
     public static let maxAmplitude: Double = 450
-    public init() {}
 
-    public func encode(_ l: HapticLevel) -> [UInt8] {
-        Self.pack(hiFreq: l.highFreq, hiAmp: UInt16((l.high * Self.maxAmplitude).rounded()),
-                  loFreq: l.lowFreq, loAmp: UInt16((l.low * Self.maxAmplitude).rounded()))
+    public static func encode(_ l: HapticLevel) -> [UInt8] {
+        pack(hiFreq: l.highFreq, hiAmp: UInt16((l.high * maxAmplitude).rounded()),
+             loFreq: l.lowFreq, loAmp: UInt16((l.low * maxAmplitude).rounded()))
     }
 
     public static func pack(hiFreq: UInt16, hiAmp: UInt16, loFreq: UInt16, loAmp: UInt16) -> [UInt8] {
@@ -82,10 +82,10 @@ public struct HapticEffect: Sendable {
     public static let rightOnly = HapticEffect([(.off, HapticLevel(0.8), 0.5)])
 }
 
-/// 250 Hz haptics sender. Continuous level (e.g. game rumble) and one-shot effects mix by taking the max.
+/// 250 Hz haptics sender. Continuous level (e.g. game rumble) and one-shot effects mix by taking the max; vibration
+/// from the game's sound comes on top.
 /// Goes quiet on its own: after everything returns to zero it sends a few neutral frames, then stops ticking.
 public final class HapticsEngine: @unchecked Sendable {
-    public var encoder: HapticEncoder = HDRumble2Encoder()
     /// Master strength 0…1, applied to everything.
     public var intensity: Double {
         get { lock.withLock { _intensity } }
@@ -95,9 +95,14 @@ public final class HapticsEngine: @unchecked Sendable {
         get { lock.withLock { _enabled } }
         set { lock.withLock { _enabled = newValue }; wake() }
     }
+    /// How much of the game's sound is felt, 0…1.
+    public var soundStrength: Double {
+        get { lock.withLock { _soundStrength } }
+        set { lock.withLock { _soundStrength = newValue } }
+    }
 
     private let send: ([UInt8]) -> Void
-    private let buildReport: (_ left: HapticLevel, _ right: HapticLevel, _ counter: Int, _ encoder: HapticEncoder) -> [UInt8]
+    private let buildReport: (_ left: HapticLevel, _ right: HapticLevel, _ counter: Int) -> [UInt8]
     private let interval: DispatchTimeInterval
     private let queue = DispatchQueue(label: "ns2.haptics", qos: .userInteractive)
     private let lock = NSLock()
@@ -108,6 +113,10 @@ public final class HapticsEngine: @unchecked Sendable {
     // guarded by lock
     private var _intensity = 1.0
     private var _enabled = true
+    private var ended = false                    // the controller is leaving
+    private var _soundStrength = 0.0
+    private var sound = (HapticLevel.off, HapticLevel.off)
+    private var soundEnds: TimeInterval = 0
     private var continuous = (HapticLevel.off, HapticLevel.off)
     private var effect: HapticEffect?
     private var effectStep = 0
@@ -115,8 +124,8 @@ public final class HapticsEngine: @unchecked Sendable {
 
     /// HD Rumble 2 (Switch 2 family): `send` receives 64-byte output reports 0x02 every 4 ms.
     public convenience init(send: @escaping ([UInt8]) -> Void) {
-        self.init(interval: .milliseconds(4), send: send) { l, r, counter, enc in
-            Rumble.report(left: enc.encode(l), right: enc.encode(r), counter: counter)
+        self.init(interval: .milliseconds(4), send: send) { l, r, counter in
+            Rumble.report(left: HDRumble2Encoder.encode(l), right: HDRumble2Encoder.encode(r), counter: counter)
         }
     }
 
@@ -124,7 +133,7 @@ public final class HapticsEngine: @unchecked Sendable {
     /// Called on a background queue, every `interval` while something is playing.
     public init(interval: DispatchTimeInterval,
                 send: @escaping ([UInt8]) -> Void,
-                buildReport: @escaping (_ left: HapticLevel, _ right: HapticLevel, _ counter: Int, _ encoder: HapticEncoder) -> [UInt8]) {
+                buildReport: @escaping (_ left: HapticLevel, _ right: HapticLevel, _ counter: Int) -> [UInt8]) {
         self.interval = interval
         self.send = send
         self.buildReport = buildReport
@@ -132,7 +141,7 @@ public final class HapticsEngine: @unchecked Sendable {
 
     /// Original-Switch rumble (NSO N64 and other Switch 1 controllers): report 0x10 every 15 ms.
     public static func switch1(send: @escaping ([UInt8]) -> Void) -> HapticsEngine {
-        HapticsEngine(interval: .milliseconds(15), send: send) { l, r, counter, _ in
+        HapticsEngine(interval: .milliseconds(15), send: send) { l, r, counter in
             Switch1Rumble.report(left: Switch1Rumble.encode(high: l.high, low: l.low),
                                  right: Switch1Rumble.encode(high: r.high, low: r.low), counter: counter)
         }
@@ -144,6 +153,16 @@ public final class HapticsEngine: @unchecked Sendable {
         wake()
     }
 
+    /// Vibration made from the game's sound. It ends by itself when no new value comes for 0.2 s.
+    public func setSound(left: HapticLevel, right: HapticLevel) {
+        let felt = lock.withLock {
+            sound = (left.scaled(_soundStrength), right.scaled(_soundStrength))
+            soundEnds = ProcessInfo.processInfo.systemUptime + 0.2
+            return _enabled && !ended && max(sound.0.peak, sound.1.peak) > 0
+        }
+        if felt { wake() }
+    }
+
     public func play(_ e: HapticEffect) {
         lock.withLock {
             effect = e; effectStep = 0
@@ -152,14 +171,15 @@ public final class HapticsEngine: @unchecked Sendable {
         wake()
     }
 
-    public func stopAll() {
-        lock.withLock { continuous = (.off, .off); effect = nil }
+    /// `forGood` when the controller is leaving: neither the game nor its sound starts another vibration.
+    public func stopAll(forGood: Bool = false) {
+        lock.withLock { continuous = (.off, .off); effect = nil; sound = (.off, .off); if forGood { ended = true } }
         wake()
     }
 
     private func wake() {
         queue.async { [self] in
-            neutralFramesLeft = 4
+            neutralFramesLeft = 25                   // 100 ms: Bluetooth drops frames while the link is busy
             guard timer == nil else { return }
             let t = DispatchSource.makeTimerSource(flags: .strict, queue: queue)
             t.schedule(deadline: .now(), repeating: interval, leeway: .microseconds(500))
@@ -171,7 +191,7 @@ public final class HapticsEngine: @unchecked Sendable {
 
     private func currentLevels() -> (HapticLevel, HapticLevel) {
         lock.withLock {
-            guard _enabled else { return (.off, .off) }
+            guard _enabled, !ended else { return (.off, .off) }
             var l = continuous.0, r = continuous.1
             if let e = effect {
                 let now = ProcessInfo.processInfo.systemUptime
@@ -187,20 +207,21 @@ public final class HapticsEngine: @unchecked Sendable {
                     if s.right.peak > r.peak { r = s.right }
                 }
             }
+            if ProcessInfo.processInfo.systemUptime < soundEnds { l = l.adding(sound.0); r = r.adding(sound.1) }
             return (l.scaled(_intensity), r.scaled(_intensity))
         }
     }
 
     private func tick() {
         let (l, r) = currentLevels()
-        let active = l.peak > 0.01 || r.peak > 0.01
+        let active = l.peak > 0.01 || r.peak > 0.01 || lock.withLock { _enabled && !ended && effect != nil }      // a pause inside an effect isn't its end
         if !active {
             if neutralFramesLeft <= 0 { timer?.cancel(); timer = nil; return }
             neutralFramesLeft -= 1
         } else {
-            neutralFramesLeft = 4
+            neutralFramesLeft = 25
         }
-        send(buildReport(l, r, counter, encoder))
+        send(buildReport(l, r, counter))
         counter &+= 1
     }
 }

@@ -1,7 +1,7 @@
 ---
 title: Emulators
 parent: User guide
-nav_order: 6
+nav_order: 7
 ---
 
 # Emulators (DSU / CemuHook)
@@ -11,7 +11,7 @@ every connected controller: buttons, sticks, the GameCube's **analog triggers**,
 accelerometer**. Player 1 is DSU slot 1 (index 0), Player 2 slot 2, and so on. The server only accepts connections
 from this Mac.
 
-The server is on by default (**Motion** tab). Many emulators also read the controllers directly through SDL; DSU is
+The server is on by default (**Motion** tab, visible with **Setup → Advanced tools** on). Many emulators also read the controllers directly through SDL; DSU is
 what carries motion and analog triggers.
 
 ## Setting up an emulator
@@ -32,12 +32,14 @@ server has been verified with a scripted DSU client; tell us how your emulator d
 Gyro comes from the Switch 2 Pro Controller (the GameCube and N64 controllers have no motion sensors). The **Motion**
 tab's mode decides when it flows; see [Motion](motion.md):
 
-- **Automatic** (default): on while an emulator listens for the Pro over DSU, off a few seconds after it stops.
+- **Automatic** (default): on while an emulator listens for the Pro over DSU or a Switch game runs, off a few seconds
+  after it stops. Over Bluetooth, on whenever the Pro is connected.
 - **Always on** / **Off**.
 
 For steady aiming, run **Calibrate gyro** once (Motion tab: controller still on a table, 3 seconds).
 
 ## Checking that it works
 
-The Motion tab shows how many emulators are listening ("1 emulator listening"). Developers can watch exactly what a client receives with
-`python3 research/scripts/dsu_motion_monitor.py` (packets per second, accelerometer and gyro).
+The Motion tab shows how many emulators are listening ("1 emulator listening"). Developers can watch exactly what a
+client receives: `python3 research/scripts/dsu_monitor.py` shows buttons, sticks and triggers,
+`python3 research/scripts/dsu_motion_monitor.py` packets per second, accelerometer and gyro.

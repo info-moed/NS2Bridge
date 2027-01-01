@@ -13,7 +13,8 @@ public enum Changelog {
             }
             if inside { lines.append(line) }
         }
-        let body = lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        // A wrapped bullet becomes one line again: the What's New window shows the text line by line.
+        let body = lines.joined(separator: "\n").replacingOccurrences(of: "\n  ", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
         return body.isEmpty ? nil : body
     }
 }

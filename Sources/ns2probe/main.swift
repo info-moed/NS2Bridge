@@ -1,5 +1,4 @@
 import Foundation
-import IOKit.hid
 import GameController
 import NS2Kit
 
@@ -17,6 +16,14 @@ ns2probe — Switch 2 controller probe (Phase 0)
   ns2probe gc [--seconds N] [--init]     what GameController.framework sees
   ns2probe rumble [preset] [--seconds N] preset: gentle|medium|strong|fade (default medium)
   ns2probe spi <hexaddr> [len]           EXPERIMENTAL SPI flash read over interface 1
+  ns2probe guided                        record a guided capture: each button, then stick circles
+  ns2probe buttons                       check the button table, one press at a time
+  ns2probe press [--seconds N]           show buttons and sticks live
+  ns2probe serial                        the controller's serial number
+  ns2probe hid <pid hex> [--seconds N] [--send "80 02"]
+                                         raw reports of any Nintendo HID device
+  ns2probe analyze <Game.app>            what the Games tab finds in a game
+  ns2probe sdl-mapping                   the SDL mapping line for the Pro Controller
 """
 
 var args = Array(CommandLine.arguments.dropFirst())
@@ -30,9 +37,13 @@ func option(_ name: String) -> String? {
 }
 func fail(_ msg: String) -> Never { print("✗ \(msg)"); exit(1) }
 
+func record(_ r: [UInt8], _ w: CaptureWriter) {
+    do { try w.append(r) } catch { fail("recording stopped after \(w.count) reports: \(error.localizedDescription)") }
+}
+
 func productID() -> Int {
     guard let pid = VendorUSB.attachedProductID() else {
-        fail("no Switch 2-family controller on USB (need 057E:2066/2067/2069/2073, data cable)")
+        fail("no Switch 2-family controller on USB (need 057E:2069/2073, data cable)")
     }
     return pid
 }
@@ -110,7 +121,7 @@ case "stream":
         total += 1; perID[id, default: 0] += 1; lastSecond[id, default: 0] += 1
         stats[id, default: ByteStats()].add(r)
         latest = r; lastLen = r.count
-        writer?.append(r)
+        if let writer { record(r, writer) }
     }
     do { try link.start() } catch { fail("\(error)") }
     print("reading for \(seconds)s — move sticks / press buttons / rotate the controller…")
@@ -142,7 +153,7 @@ case "guided":
     var labels = ""
     let t0 = DispatchTime.now().uptimeNanoseconds
     func nowMs() -> UInt64 { (DispatchTime.now().uptimeNanoseconds - t0) / 1_000_000 }
-    link.onReport = { r, _ in writer.append(r) }
+    link.onReport = { r, _ in record(r, writer) }
     do { try link.start() } catch { fail("\(error)") }
     let buttons = ["A", "B", "X", "Y", "L", "R", "ZL", "ZR", "MINUS (-)", "PLUS (+)",
                    "LEFT STICK CLICK", "RIGHT STICK CLICK", "HOME", "CAPTURE", "C (new button)",
@@ -196,7 +207,7 @@ case "buttons":
         guard r.count >= 6, r[0] == reportID else { return }
         word = UInt32(r[3]) | UInt32(r[4]) << 8 | UInt32(r[5]) << 16
         reports += 1
-        writer.append(r)
+        record(r, writer)
     }
     do { try link.start() } catch { fail("\(error)") }
     runLoop(seconds: 0.5)
@@ -354,7 +365,7 @@ case "press":
 case "analyze":
     guard let path = args.first else { fail("usage: analyze /path/to/Game.app") }
     let a = GameAnalyzer.analyze(URL(fileURLWithPath: path))
-    print("\(a.headline)\n  verdict: \(a.verdict.rawValue)  hooks: \(a.hooks)  archs: \(a.architectures)")
+    print("\(a.headline)\n  verdict: \(a.verdict.rawValue)")
     for f in a.findings { print("  • \(f)") }
 
 case "hid":
@@ -389,54 +400,6 @@ case "hid":
         print(stats[id]!.report(length: 64))
     }
     if counts.isEmpty { print("no input reports") }
-
-case "interval":
-    // Try to change the host polling interval: ns2probe interval <pid hex> <microseconds> [--seconds N]
-    guard args.count >= 2, let pid = Int(args[0].replacingOccurrences(of: "0x", with: ""), radix: 16),
-          let us = Int(args[1]) else { fail("usage: interval <pid hex> <microseconds> [--seconds N]") }
-    args.removeFirst(2)
-    let seconds = Double(option("--seconds") ?? "3") ?? 3
-    let link = HIDLink(productIDs: [pid])
-    var count = 0
-    var gaps: [Double] = []
-    var last: UInt64 = 0
-    link.onReport = { _, ts in
-        count += 1
-        if last != 0 { gaps.append(Double(ts - last)) }
-        last = ts
-    }
-    do { try link.start() } catch { fail("\(error)") }
-    runLoop(seconds: 0.5)
-    guard let dev = link.device else { fail("device not found") }
-    var tb = mach_timebase_info_data_t(); mach_timebase_info(&tb)
-    func measure(_ label: String) {
-        count = 0; gaps = []; last = 0
-        runLoop(seconds: seconds)
-        let ms = gaps.map { $0 * Double(tb.numer) / Double(tb.denom) / 1e6 }.sorted()
-        let mean = ms.isEmpty ? 0 : ms.reduce(0, +) / Double(ms.count)
-        print(String(format: "%@: %.0f reports/s · mean interval %.2f ms · p50 %.2f · p99 %.2f   (ReportInterval now %@)",
-                     label, Double(count) / seconds, mean, ms.isEmpty ? 0 : ms[ms.count / 2],
-                     ms.isEmpty ? 0 : ms[min(ms.count - 1, Int(Double(ms.count) * 0.99))],
-                     "\(IOHIDDeviceGetProperty(dev, kIOHIDReportIntervalKey as CFString) ?? "nil" as CFTypeRef)"))
-    }
-    measure("before")
-    let ok = IOHIDDeviceSetProperty(dev, kIOHIDReportIntervalKey as CFString, NSNumber(value: us))
-    print("IOHIDDeviceSetProperty(ReportInterval=\(us)) → \(ok)")
-    // Also try the registry entry of the HID device service directly.
-    let kr = IORegistryEntrySetCFProperty(IOHIDDeviceGetService(dev), kIOHIDReportIntervalKey as CFString, NSNumber(value: us))
-    print(String(format: "IORegistryEntrySetCFProperty → 0x%08X", kr))
-    measure("after ")
-    link.stop()
-
-case "patch-dylib":
-    // ns2probe patch-dylib <file> <load path> [--remove]   (re-sign the file afterward)
-    let remove = flag("--remove")
-    guard args.count >= 2 else { fail("usage: patch-dylib <file> <load path> [--remove]") }
-    let url = URL(fileURLWithPath: args[0])
-    do {
-        if remove { try MachOPatcher.removeDylib(args[1], from: url) } else { try MachOPatcher.addWeakDylib(args[1], to: url) }
-        print((try MachOPatcher.loadedDylibs(url)).joined(separator: "\n"))
-    } catch { fail("\(error)") }
 
 case "sdl-mapping":
     print(SDLMapping.line())

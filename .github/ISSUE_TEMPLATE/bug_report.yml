@@ -6,7 +6,7 @@ body:
     attributes:
       value: |
         Thanks for reporting! Please check [Troubleshooting](https://github.com/info-moed/NS2Bridge/blob/main/docs/reference/troubleshooting.md) first.
-        A **diagnostics report** (Diagnostics tab → *Export Diagnostics Report…*) answers most of the questions below; it contains no serial numbers, addresses or personal paths.
+        A **diagnostics report** (menu bar → Help → *Export Diagnostics Report…*) answers most of the questions below; it contains no serial numbers, addresses or personal paths.
   - type: textarea
     id: what
     attributes:

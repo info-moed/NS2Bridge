@@ -71,8 +71,7 @@ NS2 Bridge **does not circumvent any access control or copy protection**:
 - It does not implement Nintendo's Bluetooth pairing/key exchange, and it contains no keys.
 - It never writes to the controller's firmware or flash memory. The commands it sends set up input
   reporting and the motion sensors, the player lights and vibration, and read the battery state and the
-  serial number (see §6). The optional research channel for developers (off by default) is limited to the
-  same kinds of commands; it refuses memory writes, firmware updates and pairing.
+  serial number (see §6).
 
 Facts about how a device communicates (byte offsets, bit meanings, command numbers) are
 functional information. The project's documentation describes them **in its own words**.
@@ -112,7 +111,8 @@ driver), in order of preference:
 3. **Helper installed into the game** (only if you click "Install rumble into game"). This is for games
    whose signing blocks the other two methods.
    - What it does: NS2 Bridge places the helper next to the game's own SDL library, adds one load
-     entry for it to that library, and re-signs only what macOS requires, for your Mac only.
+     entry for it to that library, and re-signs only what macOS requires, for your Mac only: the library and,
+     if macOS would refuse the changed library otherwise, the game's main program, without its hardened runtime.
    - Backups: the original files are first saved to
      `~/Library/Application Support/NS2Bridge/Backups/<game id>/`, and "Remove helper from game"
      restores them exactly.
@@ -121,6 +121,19 @@ driver), in order of preference:
    - **Do not redistribute a modified game.** Keep it for personal use on your own machine.
      Check the game's license if you're unsure; open-source recompilation projects typically permit
      personal modification.
+
+### Switch games (NX2Apple, nxnative)
+
+These are Switch games packed as Mac apps by third-party projects, not part of NS2 Bridge. NS2 Bridge doesn't
+make, ship, unpack or modify these apps, and doesn't help obtain games or console files: use only games you own
+and have dumped yourself, as those projects require.
+
+- **What it does:** it adds a marked block to the game's own settings file
+  (`~/Library/Application Support/nxnative/<title ID>/env.txt`), which makes the app load the copy of the helper that
+  NS2 Bridge keeps next to that file. Turning the game off in the Games tab, or resetting NS2 Bridge, removes both.
+- **Inside the game,** the helper only calls the engine's public controller interface (set a player's buttons,
+  sticks and motion, receive its vibration) and talks to NS2 Bridge on this Mac. It doesn't read or change
+  anything else.
 
 Some games' terms of service forbid third-party tools. Online and anti-cheat-protected games are out
 of scope; don't use the helper or plug-in with them.
@@ -138,29 +151,34 @@ of scope; don't use the helper or plug-in with them.
 - NS2 Bridge has **no telemetry, analytics or accounts**, and sends **nothing about you or your controllers**
   anywhere. Its only internet access is the **update check**: one request to GitHub's public Releases API asking
   for the latest version, only when you click *Check for Updates* or after you turn on *Check for updates
-  automatically* (once a day; off by default). Links in the app (help, issues) open in your browser.
-- The **diagnostics report** (Diagnostics tab) is created on your Mac, shown to you, and only saved or copied when you
+  automatically* (once a day, every hour while GitHub can't be reached; off by default). Links in the app (help, issues) open in your browser.
+- The **diagnostics report** (Help menu) is created on your Mac, shown to you, and only saved or copied when you
   choose; it removes your home folder path, serial numbers, full Bluetooth addresses and email addresses.
-- The only network sockets are local (loopback only): `127.0.0.1:26761` carries rumble requests and
-  controller-driver reports from games to the app, and Bluetooth controllers' input from the app back to the
-  helper in each game (on a loopback port the helper picks); `127.0.0.1:26760` is the DSU server that
-  emulators on the same Mac can read controllers from. None of them is reachable from other computers.
-- **Reset NS2 Bridge** (Setup) deletes everything NS2 Bridge stored or set up on the Mac.
+- The only network sockets are local (loopback only): `127.0.0.1:26761` carries rumble requests and controller-driver
+  reports from games to the app, and controllers' input from the app back to the helper in each game (on a loopback
+  port the helper picks): Bluetooth controllers for SDL games, every controller for Switch games; `127.0.0.1:26760` is
+  the DSU server that emulators on the same Mac can read controllers from. None of them is reachable from other
+  computers.
+- **Feel the game's sound** (Haptics tab, off by default): while a game from the Games tab runs, or another one with
+  NS2 Bridge's helper, NS2 Bridge listens to that game's sound, not to other apps or the microphone, and turns it into
+  vibration at once. The sound is never stored or sent.
+- **Reset NS2 Bridge** (Setup) deletes everything NS2 Bridge stored or set up on the Mac, except the backup of a
+  game it didn't restore (one that was updated since, or isn't there).
 - The **website** (info-moed.github.io/NS2Bridge) is hosted by GitHub Pages, under
   [GitHub's privacy statement](https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement).
   It has no analytics or cookies of its own; the page with diagrams loads the Mermaid library from the jsDelivr
   CDN.
-- Battery history is kept locally in `~/Library/Application Support/NS2Bridge/battery.json`, identified
-  by controller type and, for the N64, its Bluetooth address. It never leaves your Mac.
-- Diagnostic recordings (`.ns2cap`) are saved only where you choose (the Desktop by default). They
-  can contain your controller's serial number, so review them before sharing.
+- Battery history is kept locally in `~/Library/Application Support/NS2Bridge/battery-history.json`, per controller:
+  identified by a one-way fingerprint of its serial number or, for the N64, by its Bluetooth address. It never
+  leaves your Mac.
+- Diagnostic recordings (`.ns2cap`) are made only when you start one, and saved to your Desktop. They hold input
+  reports (buttons, sticks, triggers, motion, battery), not the serial number or the Bluetooth address. (Recordings
+  made with 1.0.0 can contain an N64 controller's Bluetooth address: check them before sharing.)
 - Bluetooth diagnostics go to the macOS system log on your Mac only (subsystem `local.ns2bridge`); replies
   that carry the serial number aren't logged.
-- The developer research channel (off unless enabled with `defaults write`, see `docs/DEVELOPMENT.md`)
-  accepts commands from other programs on the same Mac and user account while it is on. Leave it off unless
-  you are doing protocol research.
 - macOS will ask for **Bluetooth** permission (for wireless controllers), and may ask for
-  **Notifications** (battery alert) and **App Management** (only when installing the helper into a game).
+  **Notifications** (battery alert), **App Management** (only when installing the helper into a game) and **System
+  Audio Recording** (only when you turn on *Feel the game's sound*).
   All are handled by macOS and can be revoked in System Settings.
 - To remember each controller's settings, NS2 Bridge reads the controller's serial number (read-only, from
   the controller's own memory) and stores only a one-way fingerprint of it, on your Mac.

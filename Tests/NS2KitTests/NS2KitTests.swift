@@ -32,8 +32,6 @@ final class NS2KitTests: XCTestCase {
         XCTAssertEqual(s.buttons, [])
         XCTAssertEqual(s.left, Stick(x: 2005, y: 2153))
         XCTAssertEqual(s.right, Stick(x: 2159, y: 2093))
-        XCTAssertEqual(s.motionLength, 30)
-        XCTAssertEqual(s.motion.count, 30)
     }
 
     func testButtonBits() {
@@ -52,12 +50,12 @@ final class NS2KitTests: XCTestCase {
 
     func testStickCalibration() {
         let cal = StickCalibration(x: .default, y: .default, deadzone: 0.1)
-        XCTAssertEqual(cal.apply(Stick(x: 2048, y: 2048)).x, 0)
-        XCTAssertEqual(cal.apply(Stick(x: 2100, y: 2048)).x, 0)             // inside deadzone
-        XCTAssertEqual(cal.apply(Stick(x: 3584, y: 2048)).x, 1, accuracy: 1e-9)
-        XCTAssertEqual(cal.apply(Stick(x: 384, y: 2048)).x, -1, accuracy: 1e-9)
-        XCTAssertEqual(cal.apply(Stick(x: 2048, y: 3584)).y, 1, accuracy: 1e-9)   // up = +1
-        XCTAssertEqual(cal.apply(Stick(x: 4095, y: 2048)).x, 1, accuracy: 1e-9)   // clamps
+        XCTAssertEqual(cal.apply(Stick(x: 2048, y: 2048), octagonal: false).x, 0)
+        XCTAssertEqual(cal.apply(Stick(x: 2100, y: 2048), octagonal: false).x, 0)             // inside deadzone
+        XCTAssertEqual(cal.apply(Stick(x: 3584, y: 2048), octagonal: false).x, 1, accuracy: 1e-9)
+        XCTAssertEqual(cal.apply(Stick(x: 384, y: 2048), octagonal: false).x, -1, accuracy: 1e-9)
+        XCTAssertEqual(cal.apply(Stick(x: 2048, y: 3584), octagonal: false).y, 1, accuracy: 1e-9)   // up = +1
+        XCTAssertEqual(cal.apply(Stick(x: 4095, y: 2048), octagonal: false).x, 1, accuracy: 1e-9)   // clamps
     }
 
     func testCalibrationRecorder() {
@@ -68,7 +66,7 @@ final class NS2KitTests: XCTestCase {
         XCTAssertTrue(rec.rangeIsGood)
         let cal = try! XCTUnwrap(rec.result(deadzone: 0.05))
         XCTAssertEqual(cal.x.center, 2000)
-        XCTAssertEqual(cal.apply(Stick(x: 3600, y: 2100)).x, 1, accuracy: 1e-9)
+        XCTAssertEqual(cal.apply(Stick(x: 3600, y: 2100), octagonal: false).x, 1, accuracy: 1e-9)
     }
 
     func testHapticsEngineSendsThenGoesQuiet() {
@@ -88,8 +86,62 @@ final class NS2KitTests: XCTestCase {
         XCTAssertEqual(lock.withLock { reports.count }, countAfterIdle)    // timer stopped
     }
 
+    func testAPauseInsideAnEffectIsNotItsEnd() {
+        let lock = NSLock()
+        var on: [Bool] = []
+        let engine = HapticsEngine { r in lock.withLock { on.append(HDRumble2Encoder.unpack(Array(r[2...6])).hiAmp > 0) } }
+        engine.play(.heartbeat)
+        Thread.sleep(forTimeInterval: 0.4)
+        XCTAssertEqual(lock.withLock { zip([false] + on, on).filter { !$0 && $1 }.count }, 2, "two beats")
+    }
+
+    func testSoundBecomesVibration() {
+        /// What is felt of a tone every 512 samples; `loud` gives its loudness at each time.
+        func felt(_ hertz: Double, _ seconds: Double, _ loud: (Double) -> Double) -> [(t: Double, level: HapticLevel)] {
+            var channel = SoundToVibration()
+            return stride(from: 0, to: Int(seconds * 48_000), by: 512).map { n in
+                let block = (n..<n + 512).map { Float(loud(Double($0) / 48_000) * sin(2 * .pi * hertz * Double($0) / 48_000)) }
+                return (Double(n) / 48_000, channel.level(block, count: 512, stride: 1, rate: 48_000))
+            }
+        }
+        func hit(_ loud: Double) -> (Double) -> Double { { (1..<1.2).contains($0) ? loud : 0.0005 } }
+        let bass = felt(60, 2, hit(0.5)), click = felt(2000, 2, hit(0.5)), quiet = felt(60, 2, hit(0.05))
+        XCTAssertEqual(bass.filter { $0.t < 0.98 }.map(\.level.peak).max(), 0, "hiss isn't felt")
+        let now = bass.first { $0.t > 1.03 }!.level
+        XCTAssertGreaterThan(now.low, 0.6); XCTAssertLessThan(now.high, now.low / 2)
+        XCTAssertEqual(bass.first { $0.t > 1.6 }!.level.peak, 0, "it ends with the sound")
+        XCTAssertGreaterThan(click.first { $0.t > 1.03 }!.level.high, 0.4); XCTAssertEqual(click.map(\.level.low).max(), 0)
+        XCTAssertGreaterThan(quiet.first { $0.t > 1.03 }!.level.low, 0.6, "a quiet game counts as much")
+        for hertz in [30.0, 60, 440] { XCTAssertEqual(felt(hertz, 6) { _ in 0.5 }.suffix(100).map(\.level.peak).max(), 0, "steady sound fades") }
+        var broken = SoundToVibration()
+        _ = broken.level([.nan, .infinity], count: 2, stride: 1, rate: 48_000)
+        XCTAssertEqual(broken.level([Float](repeating: 0, count: 512), count: 512, stride: 1, rate: 48_000).peak, 0, "broken samples leave nothing behind")
+    }
+
+    func testGameSoundComesOnTopAndEndsByItself() {
+        let lock = NSLock()
+        var last: UInt16 = 0, frames = 0
+        let engine = HapticsEngine { r in lock.withLock { last = HDRumble2Encoder.unpack(Array(r[2...6])).loAmp; frames += 1 } }
+        func amplitude(after s: Double) -> UInt16 { Thread.sleep(forTimeInterval: s); return lock.withLock { last } }
+        engine.setContinuous(left: HapticLevel(0.4), right: .off)
+        engine.setSound(left: HapticLevel(0.8), right: .off)
+        XCTAssertEqual(amplitude(after: 0.05), 180, "off: only the game's own")
+        engine.soundStrength = 0.5
+        engine.setSound(left: HapticLevel(0.8), right: .off)
+        XCTAssertEqual(amplitude(after: 0.05), 360, "on top")
+        XCTAssertEqual(amplitude(after: 0.3), 180, "no new sound for 0.2 s")
+        engine.enabled = false
+        XCTAssertEqual(amplitude(after: 0.3), 0, "vibration off")
+        let quiet = lock.withLock { frames }
+        engine.setSound(left: HapticLevel(0.8), right: .off); _ = amplitude(after: 0.05)
+        XCTAssertEqual(lock.withLock { frames }, quiet, "vibration off: the sound sends nothing")
+        engine.enabled = true; engine.stopAll(forGood: true)
+        engine.setSound(left: HapticLevel(0.8), right: .off); engine.setContinuous(left: HapticLevel(0.4), right: .off); engine.play(.buzz)
+        XCTAssertEqual(amplitude(after: 0.05), 0, "a controller that is leaving stays still")
+    }
+
     func testHDRumble2EncodingMatchesKernelAndSDL() {
-        let e = HDRumble2Encoder()
+        let e = HDRumble2Encoder.self
         XCTAssertEqual(e.encode(HapticLevel(1.0)), [0x87, 0x09, 0x27, 0x91, 0x70])   // full, capped at 450
         XCTAssertEqual(e.encode(.off), [0x87, 0x01, 0x20, 0x11, 0x00])              // silent frame
         // The canned "strong" pattern from procon2tool decodes into sane fields.
@@ -118,6 +170,9 @@ final class NS2KitTests: XCTestCase {
         XCTAssertEqual(Switch1Rumble.encode(high: 0, low: 0), Switch1Rumble.neutral)
         XCTAssertEqual(Switch1Rumble.report(left: Switch1Rumble.neutral, right: Switch1Rumble.neutral, counter: 18),
                        [0x10, 0x02, 0x00, 0x01, 0x40, 0x40, 0x00, 0x01, 0x40, 0x40])
+        for (amp, index) in [(0.011823, 2), (0.019885, 5), (0.033442, 8), (0.066886, 12), (0.112491, 15)] {   // the published table
+            XCTAssertEqual(Switch1Rumble.ampIndex(amp), index)
+        }
         let half = Switch1Rumble.encode(high: 0.5, low: 0.5)
         XCTAssertLessThan(half[1] & 0xFE, 0xC8)   // weaker than full
         XCTAssertGreaterThan(half[1] & 0xFE, 0)
@@ -166,6 +221,17 @@ final class NS2KitTests: XCTestCase {
         XCTAssertEqual(try! JSONDecoder().decode(ProfileStore.self, from: data), store)
     }
 
+    /// Made-up data as 1.0.0 saved it. When it no longer loads, an update replaces every player's profiles with defaults.
+    func testProfilesSavedBy100StillLoad() throws {
+        let axis = #"{"min":400,"center":2050,"max":3500}"#, id = "00000000-0000-0000-0000-00000000000"
+        let json = #"{"profiles":[{"id":"\#(id)1","name":"Mine","kind":"switch2Pro","sticks":[{"x":\#(axis),"y":\#(axis),"deadzone":0.1}],"hapticsEnabled":true,"hapticsIntensity":0.5},"#
+            + #"{"id":"\#(id)2","name":"GameCube #3F2A","kind":"gameCube","sticks":[],"hapticsEnabled":false,"hapticsIntensity":1,"triggers":[{"rest":30,"full":220}]}],"#
+            + #""active":{"switch2Pro":"\#(id)1"},"assigned":{"gameCube-00":"\#(id)2"}}"#
+        let s = try JSONDecoder().decode(ProfileStore.self, from: Data(json.utf8))
+        XCTAssertEqual(s.activeProfile(for: .switch2Pro).calibration(0).x.center, 2050)
+        XCTAssertEqual(s.profile(for: .gameCube, device: "gameCube-00").triggers, [TriggerRange(rest: 30, full: 220)])
+    }
+
     func testControllerInputParsing() {
         let n64: [UInt8] = [0x30, 0x65, 0x91, 0x08, 0x00, 0x00, 0xCF, 0xF7, 0x89] + [UInt8](repeating: 0, count: 55)
         let i = try! XCTUnwrap(ControllerInput.parse(n64, kind: .n64))
@@ -176,6 +242,9 @@ final class NS2KitTests: XCTestCase {
         XCTAssertEqual(ControllerKind(productID: 0x2069), .switch2Pro)
         XCTAssertEqual(ControllerKind(productID: 0x2073), .gameCube)
         XCTAssertNil(ControllerKind(productID: 0x2066))                                 // Joy-Con 2: later
+        let advert = { (id: UInt8) in Data([0x53, 0x05, 1, 0, 3, 0x7E, 0x05, id, 0x20]) }
+        XCTAssertEqual(BLELink.productID(fromManufacturerData: advert(0x69)), 0x2069)
+        XCTAssertNil(BLELink.productID(fromManufacturerData: advert(0x66)))             // not connected by mistake
     }
 
     func testBatteryCurveAndRecord() {
@@ -225,13 +294,13 @@ final class NS2KitTests: XCTestCase {
         let diag = Stick(x: 2810, y: 2810)                            // 0.81 on each axis, like an N64 diagonal notch
         let oct = cal.apply(diag, octagonal: true)
         XCTAssertEqual(oct.x, 0.81, accuracy: 0.001)                  // kept, not squashed
-        let round = cal.apply(diag)
+        let round = cal.apply(diag, octagonal: false)
         XCTAssertEqual(round.x, 0.7071, accuracy: 0.001)              // circular gate clamps the radius
         XCTAssertEqual(cal.apply(Stick(x: 3000, y: 2000), octagonal: true).x, 1, accuracy: 1e-9)
     }
 
     func testMachOPatcherRoundTrip() throws {
-        // Build a real universal dylib, add the helper as a weak dependency, verify, then remove it.
+        // Build a real universal dylib, add the helper as a weak dependency, verify.
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ns2-macho-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -254,8 +323,6 @@ final class NS2KitTests: XCTestCase {
         otool.arguments = ["-arch", "x86_64", "-L", lib.path]; otool.standardOutput = pipe
         try otool.run(); otool.waitUntilExit()
         XCTAssertTrue(String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self).contains(hook))
-        try MachOPatcher.removeDylib(hook, from: lib)
-        XCTAssertFalse(try MachOPatcher.loadedDylibs(lib).contains(hook))
     }
 
     func testConfigDescriptorParse() {
@@ -285,16 +352,6 @@ final class NS2KitTests: XCTestCase {
         XCTAssertEqual(LatencyMonitor.expectation(for: .bluetooth).intervalMs, 30)
         XCTAssertEqual(LatencyMonitor.expectation(for: .bluetooth, kind: .n64, bluetoothIntervalMs: 7.5).intervalMs, 15)  // classic BT, own rate
         XCTAssertEqual(LatencyMonitor.expectation(for: .usb, bluetoothIntervalMs: 7.5).intervalMs, 4)
-    }
-
-    func testBLEDebugChannelNeverWritesMemory() {
-        XCTAssertTrue(BLELink.debugAllowed([0x0C, 0x91, 0x01, 0x01, 0x00, 0x04, 0x00, 0x00, 0x2F, 0, 0, 0]))  // feature info
-        XCTAssertTrue(BLELink.debugAllowed([0x02, 0x91, 0x01, 0x04, 0x00, 0x08, 0x00, 0x00]))                // flash read
-        XCTAssertFalse(BLELink.debugAllowed([0x02, 0x91, 0x01, 0x02, 0x00, 0x48, 0x00, 0x00]))               // flash write
-        XCTAssertFalse(BLELink.debugAllowed([0x02, 0x91, 0x01, 0x03, 0x00, 0x08, 0x00, 0x00]))               // flash erase
-        XCTAssertFalse(BLELink.debugAllowed([0x0D, 0x91, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00]))               // firmware update
-        XCTAssertFalse(BLELink.debugAllowed([0x15, 0x91, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00]))               // pairing
-        XCTAssertFalse(BLELink.debugAllowed([0x03, 0x91, 0x01, 0x0D, 0x00, 0x08, 0x00, 0x00]))               // USB init + address
     }
 
     func testVirtualGamepadPacketMatchesHelperLayout() {
@@ -378,9 +435,10 @@ final class NS2KitTests: XCTestCase {
     func testDiagnosticsScrubsPersonalData() {
         // Built from pieces so the repository's own privacy scan doesn't flag these made-up values.
         let users = "/" + "Users/", serial = "H" + "AA" + "12345678901", mail = "alex" + "@" + "example.com"
+        let address = "0A:1B:2C" + ":3D:4E:5F"
         let raw = """
         game: \(users)alex/Games/WaveRace.app · other: \(users)sam/x
-        N64 0A:1B:2C:3D:4E:5F · serial \(serial) · mail \(mail)
+        N64 \(address) · serial \(serial) · mail \(mail)
         keep: 127.0.0.1:26760 · 0x2069 · 12:34:56.789 · ~/Library
         """
         let s = Diagnostics.scrub(raw, home: users + "alex")
@@ -398,14 +456,11 @@ final class NS2KitTests: XCTestCase {
         XCTAssertFalse(UpdateCheck.isNewer("1.1", than: "1.1.0"))
         XCTAssertFalse(UpdateCheck.isNewer("1.0.9", than: "1.1.0"))
         let json = """
-        {"tag_name": "v1.2.0", "html_url": "https://github.com/info-moed/NS2Bridge/releases/tag/v1.2.0", "body": "Notes",
-         "assets": [{"name": "NS2Bridge-macOS.zip", "browser_download_url": "https://example.invalid/a.zip"},
-                    {"name": "NS2Bridge-1.2.0-macOS.zip", "browser_download_url": "https://example.invalid/b.zip"}]}
+        {"tag_name": "v1.2.0", "html_url": "https://github.com/info-moed/NS2Bridge/releases/tag/v1.2.0", "body": "Notes"}
         """
         let r = UpdateCheck.parse(Data(json.utf8))
         XCTAssertEqual(r?.version, "1.2.0")
-        XCTAssertEqual(r?.notes, "Notes")
-        XCTAssertEqual(r?.download?.absoluteString, "https://example.invalid/b.zip")
+        XCTAssertEqual(r?.page.absoluteString, "https://github.com/info-moed/NS2Bridge/releases/tag/v1.2.0")
         XCTAssertNil(UpdateCheck.parse(Data("{}".utf8)))
     }
 
@@ -416,7 +471,8 @@ final class NS2KitTests: XCTestCase {
         ## [1.1.0] - 2026-10-04
 
         ### Added
-        - Demo mode.
+        - Demo mode,
+          for everyone.
 
         ## [1.0.1] - 2026-10-01
 
@@ -426,7 +482,7 @@ final class NS2KitTests: XCTestCase {
 
         - First release.
         """
-        XCTAssertEqual(Changelog.section(text, version: "1.1.0"), "### Added\n- Demo mode.")
+        XCTAssertEqual(Changelog.section(text, version: "1.1.0"), "### Added\n- Demo mode, for everyone.")
         XCTAssertEqual(Changelog.section(text, version: "1.0.1"), "- Bluetooth in games.")
         XCTAssertEqual(Changelog.section(text, version: "1.0.0"), "- First release.")
         XCTAssertNil(Changelog.section(text, version: "1.0"))        // no prefix matches: 1.0 isn't 1.0.1

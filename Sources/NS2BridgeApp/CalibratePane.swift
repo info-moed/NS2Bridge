@@ -127,7 +127,7 @@ struct StickPad: View {
 
     var body: some View {
         let size: CGFloat = 220
-        let v: (x: Double, y: Double) = raw.map { cal.apply($0) } ?? (x: 0, y: 0)
+        let v: (x: Double, y: Double) = raw.map { cal.apply($0, octagonal: octagon) } ?? (x: 0, y: 0)
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text(title).font(.headline)

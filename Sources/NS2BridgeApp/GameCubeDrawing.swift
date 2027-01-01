@@ -90,12 +90,11 @@ struct GameCubeDrawing: View {
             .position(x: x, y: y)
     }
 
-    private func round(_ t: String, _ b: GCButtons, x: CGFloat, y: CGFloat, w: CGFloat, h: CGFloat,
-                       color: Color? = nil, font: CGFloat = 11) -> some View {
+    private func round(_ t: String, _ b: GCButtons, x: CGFloat, y: CGFloat, w: CGFloat, h: CGFloat, font: CGFloat = 11) -> some View {
         Text(t).font(.system(size: font, weight: .bold, design: .rounded))
             .frame(width: w, height: h)
-            .background(Capsule().fill(lit(b) ? Color.accentColor : (color?.opacity(0.75) ?? idle)))
-            .foregroundStyle(lit(b) || color != nil ? .white : .primary)
+            .background(Capsule().fill(lit(b) ? Color.accentColor : idle))
+            .foregroundStyle(lit(b) ? .white : .primary)
             .position(x: x, y: y)
     }
 

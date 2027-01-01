@@ -15,16 +15,14 @@ public enum GameInstaller {
         case notAnApp
         case noBundledSDL
         case noHeaderSpace
-        case gameRunning(String)
         case permission(String)
         case failed(String)
 
         public var description: String {
             switch self {
-            case .notAnApp: return "That isn't an app bundle."
-            case .noBundledSDL: return "The game doesn't ship its own SDL library inside the app, so there's nothing to attach the helper to."
+            case .notAnApp: return "NS2 Bridge can't find this game's program. Was the game moved or deleted?"
+            case .noBundledSDL: return "The game's program doesn't load libSDL2 or libSDL3 from its Contents/Frameworks folder, so there's nothing to attach the helper to."
             case .noHeaderSpace: return "The game's SDL library has no room for another load entry."
-            case .gameRunning(let n): return "\(n) is running. Quit it first."
             case .permission(let p): return "macOS didn't allow NS2 Bridge to change the game (\(p)). Allow NS2 Bridge under System Settings → Privacy & Security → App Management, then try again."
             case .failed(let s): return s
             }
@@ -44,23 +42,48 @@ public enum GameInstaller {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("NS2Bridge", isDirectory: true)
     }
+    // A game's bundle ID can be empty (CMake's default) or hold a path: it must stay one name inside our folders.
     public static func settingsURL(bundleID: String) -> URL {
-        supportDir.appendingPathComponent("games", isDirectory: true).appendingPathComponent("\(bundleID).env")
+        supportDir.appendingPathComponent("games", isDirectory: true)
+            .appendingPathComponent("\(bundleID.replacingOccurrences(of: "/", with: ":")).env")
     }
     static func backupDir(bundleID: String) -> URL {
-        supportDir.appendingPathComponent("Backups", isDirectory: true).appendingPathComponent(bundleID, isDirectory: true)
+        let name = bundleID.replacingOccurrences(of: "/", with: ":"), fm = FileManager.default
+        let backups = supportDir.appendingPathComponent("Backups", isDirectory: true)
+        let dir = backups.appendingPathComponent(name.isEmpty || name.hasPrefix(".") ? "_" + name : name, isDirectory: true)
+        if bundleID.isEmpty, !fm.fileExists(atPath: dir.path), fm.fileExists(atPath: backups.appendingPathComponent("manifest.json").path) {
+            try? fm.createDirectory(at: dir, withIntermediateDirectories: true)      // 1.0.0 put these files straight into Backups
+            for f in (try? fm.contentsOfDirectory(at: backups, includingPropertiesForKeys: nil)) ?? [] where !f.hasDirectoryPath {
+                try? fm.moveItem(at: f, to: dir.appendingPathComponent(f.lastPathComponent))
+            }
+        }
+        return dir
+    }
+
+    /// Every game with a backup, from the manifests: also games taken off the list.
+    public static var backedUpGames: [URL] {
+        let all = (try? FileManager.default.contentsOfDirectory(at: supportDir.appendingPathComponent("Backups"), includingPropertiesForKeys: nil)) ?? []
+        return all.compactMap { try? JSONDecoder().decode(Manifest.self, from: Data(contentsOf: $0.appendingPathComponent("manifest.json"))) }
+            .map { URL(fileURLWithPath: $0.appPath) }
     }
 
     // MARK: Inspection
 
+    /// ID ("" if it has none) and program, read now: `Bundle` keeps what it saw first at a path until NS2 Bridge quits.
+    public static func info(_ app: URL) -> (id: String, program: URL)? {
+        guard let d = CFBundleCopyInfoDictionaryForURL(app as CFURL) as? [String: Any] else { return nil }
+        let program = app.appendingPathComponent("Contents/MacOS/" + (d["CFBundleExecutable"] as? String ?? app.deletingPathExtension().lastPathComponent))
+        return FileManager.default.fileExists(atPath: program.path) ? (d["CFBundleIdentifier"] as? String ?? "", program) : nil
+    }
+
     /// The SDL library bundled inside the app that the main executable loads.
     public static func bundledSDL(in app: URL) -> URL? {
-        guard let exe = Bundle(url: app)?.executableURL, let deps = try? MachOPatcher.loadedDylibs(exe) else { return nil }
+        guard let exe = info(app)?.program, let deps = try? MachOPatcher.loadedDylibs(exe) else { return nil }
         let frameworks = app.appendingPathComponent("Contents/Frameworks")
         for dep in deps where dep.contains("libSDL2") || dep.contains("libSDL3") {
             let name = (dep as NSString).lastPathComponent
-            let candidate = frameworks.appendingPathComponent(name)
-            if FileManager.default.fileExists(atPath: candidate.path) { return candidate.resolvingSymlinksInPath() }
+            let candidate = frameworks.appendingPathComponent(name).resolvingSymlinksInPath()      // never a library shared with others
+            if FileManager.default.fileExists(atPath: candidate.path), candidate.path.hasPrefix(app.resolvingSymlinksInPath().path + "/") { return candidate }
         }
         return nil
     }
@@ -69,15 +92,20 @@ public enum GameInstaller {
         guard let sdl = bundledSDL(in: app) else { return false }
         let helper = sdl.deletingLastPathComponent().appendingPathComponent(helperName)
         return FileManager.default.fileExists(atPath: helper.path)
-            && ((try? MachOPatcher.loadedDylibs(sdl).contains(loadPath)) ?? false)
+            && isPatched(sdl)
     }
 
     /// Why the helper can't be installed, or nil if it can.
-    public static func blocker(_ app: URL) -> InstallError? {
-        guard Bundle(url: app)?.bundleIdentifier != nil else { return .notAnApp }
+    static func blocker(_ app: URL) -> InstallError? {
         guard let sdl = bundledSDL(in: app) else { return .noBundledSDL }
-        if isInstalled(app) { return nil }
         return MachOPatcher.canAddWeakDylib(loadPath, to: sdl) ? nil : .noHeaderSpace
+    }
+
+    static func isPatched(_ sdl: URL) -> Bool { (try? MachOPatcher.loadedDylibs(sdl).contains(loadPath)) ?? false }
+
+    static func manifest(_ bundleID: String) -> Manifest? {
+        let url = backupDir(bundleID: bundleID).appendingPathComponent("manifest.json")
+        return (try? Data(contentsOf: url)).flatMap { try? JSONDecoder().decode(Manifest.self, from: $0) }
     }
 
     // MARK: Install / uninstall
@@ -85,22 +113,42 @@ public enum GameInstaller {
     /// `settings` become KEY=VALUE lines the helper applies at game start-up.
     public static func install(_ app: URL, helper: URL, settings: [String: String],
                                hardened: Bool, libraryValidationDisabled: Bool) throws {
-        guard let bundle = Bundle(url: app), let bid = bundle.bundleIdentifier, let exe = bundle.executableURL else { throw InstallError.notAnApp }
+        guard let (bid, exe) = info(app) else { throw InstallError.notAnApp }
+        if let why = blocker(app) { throw why }
         guard let sdl = bundledSDL(in: app) else { throw InstallError.noBundledSDL }
         let fm = FileManager.default
         let backup = backupDir(bundleID: bid)
-        let resignApp = !hardened || !libraryValidationDisabled   // see type comment
+        let resignApp = hardened && !libraryValidationDisabled    // see type comment
         let sdlRel = String(sdl.path.dropFirst(app.resolvingSymlinksInPath().path.count + 1))
 
+        // A download macOS hasn't checked yet would be "damaged" once changed. Bit 0x40: it was opened and approved.
+        var mark = [UInt8](repeating: 0, count: 512)
+        if getxattr(app.path, "com.apple.quarantine", &mark, mark.count, 0, 0) > 4,
+           let flags = UInt16(String(decoding: mark.prefix(4), as: UTF8.self), radix: 16), flags & 0x40 == 0 {
+            throw InstallError.failed("macOS hasn't checked this download yet. Open the game once and quit it, then install the helper.")
+        }
+
+        if resignApp, isInstalled(app) { try uninstall(app) }      // an update put the game's own program back: start over with it
         try writeSettings(settings, bundleID: bid)
         if isInstalled(app) {                                      // settings refreshed; update an outdated helper
             if helperNeedsUpdate(app, helper: helper) { try refreshHelper(app, helper: helper) }
             return
         }
 
-        // 1. Back up originals (only the first time — never overwrite a pristine backup).
-        let manifestURL = backup.appendingPathComponent("manifest.json")
-        if !fm.fileExists(atPath: manifestURL.path) {
+        // 1. Back up originals. A library without our load entry is the game's own: a backup already there is from
+        //    an older version of the game, or belongs to another app with the same bundle ID.
+        //    shortcut: one backup per bundle ID, so a copy that was renamed meanwhile loses its own; a folder per copy if that matters.
+        if !isPatched(sdl) {
+            if let first = manifest(bid)?.appPath, first != app.path {
+                if isInstalled(URL(fileURLWithPath: first)) {
+                    throw InstallError.failed("The helper is already in \(first), which has the same bundle ID. Remove it there first.")
+                }
+                let disk = first.split(separator: "/").prefix(2).joined(separator: "/")
+                if disk.hasPrefix("Volumes/"), !fm.fileExists(atPath: "/" + disk) {
+                    throw InstallError.failed("The helper is also in \(first), on a disk that isn't connected. Connect it and remove the helper there first. If that copy is gone for good, delete \(backup.path).")
+                }
+            }
+            try? fm.removeItem(at: backup)
             try fm.createDirectory(at: backup, withIntermediateDirectories: true)
             try copyReplacing(sdl, to: backup.appendingPathComponent(sdl.lastPathComponent))
             if resignApp {
@@ -109,7 +157,7 @@ public enum GameInstaller {
                 if fm.fileExists(atPath: seal.path) { try copyReplacing(seal, to: backup.appendingPathComponent("CodeResources")) }
             }
             let m = Manifest(appPath: app.path, sdlRelativePath: sdlRel, resignedApp: resignApp, installed: Date())
-            try JSONEncoder().encode(m).write(to: manifestURL)
+            try JSONEncoder().encode(m).write(to: backup.appendingPathComponent("manifest.json"))
         }
 
         do {
@@ -126,10 +174,9 @@ public enum GameInstaller {
                 try sign(tmp)
             }
             // 4. Re-sign the app only when macOS would reject the modified library otherwise.
-            if resignApp { try signApp(app, keepEntitlements: true) }
-        } catch let e as InstallError {
-            throw e
+            if resignApp { try signApp(app) }
         } catch {
+            try? uninstall(app)                                    // never leave a game half changed
             throw classify(error)
         }
     }
@@ -150,50 +197,47 @@ public enum GameInstaller {
         return helperVersion(installed) < helperVersion(helper)
     }
 
-    /// Swap in the current helper (new file, then rename; re-sign the app if the install did).
+    /// Swap in the current helper (new file, then rename).
     public static func refreshHelper(_ app: URL, helper: URL) throws {
-        guard let bundle = Bundle(url: app), let bid = bundle.bundleIdentifier else { throw InstallError.notAnApp }
         guard let sdl = bundledSDL(in: app) else { throw InstallError.noBundledSDL }
         let fm = FileManager.default
         let dest = sdl.deletingLastPathComponent().appendingPathComponent(helperName)
-        let manifestURL = backupDir(bundleID: bid).appendingPathComponent("manifest.json")
-        let resigned = (try? JSONDecoder().decode(Manifest.self, from: Data(contentsOf: manifestURL)))?.resignedApp ?? false
         do {
             try atomicReplace(dest) { tmp in
                 try fm.copyItem(at: helper, to: tmp)
                 try sign(tmp)
             }
-            if resigned { try signApp(app, keepEntitlements: true) }
-        } catch let e as InstallError {
-            throw e
         } catch {
             throw classify(error)
         }
     }
 
     public static func uninstall(_ app: URL) throws {
-        guard let bundle = Bundle(url: app), let bid = bundle.bundleIdentifier, let exe = bundle.executableURL else { throw InstallError.notAnApp }
+        guard let (bid, exe) = info(app) else { throw InstallError.notAnApp }
         let fm = FileManager.default
         let backup = backupDir(bundleID: bid)
-        let manifestURL = backup.appendingPathComponent("manifest.json")
-        guard let data = try? Data(contentsOf: manifestURL),
-              let m = try? JSONDecoder().decode(Manifest.self, from: data) else {
-            throw InstallError.failed("No backup found for this game, so it can't be restored automatically. Reinstalling the game restores it.")
+        let m = manifest(bid), sdl = app.appendingPathComponent(m?.sdlRelativePath ?? "")
+        let originalSDL = backup.appendingPathComponent(sdl.lastPathComponent)
+        guard let m, MachOPatcher.uuid(sdl) == MachOPatcher.uuid(originalSDL) else {     // a backup of this build of the game
+            throw InstallError.failed("No backup found for this version of the game, so it can't be restored automatically. Reinstalling the game restores it.")
         }
-        do {
-            let sdl = app.appendingPathComponent(m.sdlRelativePath)
-            let originalSDL = backup.appendingPathComponent(sdl.lastPathComponent)
-            try atomicReplace(sdl) { tmp in try fm.copyItem(at: originalSDL, to: tmp) }
-            try? fm.removeItem(at: sdl.deletingLastPathComponent().appendingPathComponent(helperName))
-            if m.resignedApp {
-                try atomicReplace(exe) { tmp in try fm.copyItem(at: backup.appendingPathComponent("executable"), to: tmp) }
+        func putBack(_ saved: URL, _ file: URL) throws {           // an unchanged file stays as it is: writing it could fail
+            if !fm.contentsEqual(atPath: file.path, andPath: saved.path) { try atomicReplace(file) { tmp in try fm.copyItem(at: saved, to: tmp) } }
+        }
+        do {                                                       // the library last: until then the game counts as installed
+            let savedExe = backup.appendingPathComponent("executable")
+            if m.resignedApp, MachOPatcher.uuid(exe) == MachOPatcher.uuid(savedExe) {    // else an update replaced it: keep that
+                try putBack(savedExe, exe)
                 let seal = app.appendingPathComponent("Contents/_CodeSignature/CodeResources")
                 let savedSeal = backup.appendingPathComponent("CodeResources")
-                if fm.fileExists(atPath: savedSeal.path) { try atomicReplace(seal) { tmp in try fm.copyItem(at: savedSeal, to: tmp) } }
+                if fm.fileExists(atPath: savedSeal.path) { try putBack(savedSeal, seal) }
             }
+            try putBack(originalSDL, sdl)
+            try? fm.removeItem(at: sdl.deletingLastPathComponent().appendingPathComponent(helperName))
         } catch {
             throw classify(error)
         }
+        if m.appPath != app.path, isInstalled(URL(fileURLWithPath: m.appPath)) { return }      // this was a copy: the first one still needs them
         try? fm.removeItem(at: settingsURL(bundleID: bid))
         try? fm.removeItem(at: backup)
     }
@@ -217,11 +261,7 @@ public enum GameInstaller {
         let tmp = target.deletingLastPathComponent().appendingPathComponent(".ns2-\(UUID().uuidString)-" + target.lastPathComponent)
         defer { try? fm.removeItem(at: tmp) }
         try build(tmp)
-        if fm.fileExists(atPath: target.path) {
-            _ = try fm.replaceItemAt(target, withItemAt: tmp)
-        } else {
-            try fm.moveItem(at: tmp, to: target)
-        }
+        guard rename(tmp.path, target.path) == 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }      // read-only files too
     }
 
     static func copyReplacing(_ src: URL, to dst: URL) throws {
@@ -236,19 +276,20 @@ public enum GameInstaller {
 
     /// Ad-hoc re-sign of the app (main executable + seal), keeping its entitlements, without the
     /// hardened runtime. Nested code keeps its own signatures.
-    static func signApp(_ app: URL, keepEntitlements: Bool) throws {
-        var args = ["--force", "--sign", "-"]
-        if keepEntitlements { args += ["--preserve-metadata=entitlements"] }
-        let r = GameAnalyzer.runStatus("/usr/bin/codesign", args + [app.path])
+    static func signApp(_ app: URL) throws {
+        let r = GameAnalyzer.runStatus("/usr/bin/codesign", ["--force", "--sign", "-", "--preserve-metadata=entitlements", app.path])
         guard r.status == 0 else { throw InstallError.failed("codesign failed: \(r.output)") }
     }
 
     static func classify(_ error: Error) -> InstallError {
-        let ns = error as NSError
-        if ns.domain == NSCocoaErrorDomain && (ns.code == NSFileWriteNoPermissionError || ns.code == NSFileWriteVolumeReadOnlyError)
-            || (ns.underlyingErrors.first as NSError?)?.code == Int(EPERM) || ns.code == Int(EPERM) {
-            return .permission(ns.localizedDescription)
+        if let e = error as? InstallError { return e }
+        var cause = error as NSError                               // the last one in the chain has the real reason
+        while let e = cause.underlyingErrors.first { cause = e as NSError }
+        switch cause.domain == NSPOSIXErrorDomain ? Int32(cause.code) : 0 {
+        case EPERM: return .permission(error.localizedDescription)
+        case EACCES: return .failed("This account isn't allowed to change the game. Ask an administrator to do it, or copy the game to the Applications folder in your home folder and add that copy.")
+        case EROFS: return .failed("The game is on a disk that can't be changed. Copy it to Applications first, then add that copy.")
+        default: return .failed(error.localizedDescription)
         }
-        return .failed(ns.localizedDescription)
     }
 }

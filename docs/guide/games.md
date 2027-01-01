@@ -28,11 +28,18 @@ controllers through **SDL**. NS2 Bridge makes them work fully:
 - **Install the rumble helper into this game:** macOS blocks launch-time helpers for this game's build. One click
   installs the helper inside the game (the originals are backed up first), and then it works however you launch
   the game: Finder, Dock or Steam. **Update helper in game** appears when NS2 Bridge has a newer helper;
-  **Remove helper from game** restores the original files exactly.
-- **Not supported:** SDL is built into the game, or the game has no rumble. You can still play.
+  **Remove helper from game** restores the original files exactly. Open a newly downloaded game once before you
+  install, so macOS has checked it.
+- **Not supported:** SDL is built into the game, or macOS blocks launch-time helpers and there is no SDL library to
+  install one into. **No SDL rumble calls found:** the game doesn't use SDL's rumble. You can still **Play** both, and
+  [Feel the game's sound](haptics.md#feel-the-games-sound) can add vibration.
 
-A live checklist confirms each step: game launched → helper attached → rumble received. Each game's row also shows
-which SDL driver the last run gave each controller, and warns if the N64 controller got the wrong one.
+NS2 Bridge checks your games again at every start, so an updated game is judged by its new version. After an update of
+the game the helper is usually gone: install it again.
+
+A live checklist confirms each step: game launched → helper attached → rumble received (if the game has any). Each
+game's row also shows which SDL driver the last run gave each controller, and warns if the N64 controller got the
+wrong one.
 
 ## Bluetooth controllers in games
 
@@ -42,6 +49,7 @@ controller:
 
 - It appears and disappears with the controller, mid-game included. Nothing to set up.
 - **Rumble** goes back to the Bluetooth controller.
+- Every button arrives, including **GL** and **GR** as the back paddles, except **C**: SDL2 has no button for it.
 - **Gyro and accelerometer** work in games using SDL3, including ones built on sdl2-compat (BattleShip). SDL2 has no
   virtual motion sensors.
 - It needs SDL 2.24 or later, and the game must run with the helper: launched from the Games tab, or with the

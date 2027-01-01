@@ -1,10 +1,10 @@
 ---
 title: Motion
 parent: User guide
-nav_order: 7
+nav_order: 8
 ---
 
-# Motion
+# Motion (Advanced)
 
 The Switch 2 Pro Controller's gyroscope and accelerometer, for emulators (over [DSU](emulators.md)) and games (over
 the helper's virtual gamepad for Bluetooth controllers).
@@ -18,7 +18,7 @@ the helper's virtual gamepad for Bluetooth controllers).
 
 | Mode | When motion flows |
 |---|---|
-| **Automatic** (default) | While an emulator is using the Pro over DSU; off a few seconds after it stops. Over Bluetooth, whenever the Pro is connected. |
+| **Automatic** (default) | While an emulator is using the Pro over DSU or a [Switch game](switch-games.md) runs; off a few seconds after it stops. Over Bluetooth, whenever the Pro is connected. |
 | **Always on** | All the time. |
 | **Off** | Never. |
 

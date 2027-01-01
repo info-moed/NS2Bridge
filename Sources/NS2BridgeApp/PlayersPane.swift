@@ -31,7 +31,7 @@ struct PlayersPane: View {
 
             VStack(alignment: .leading, spacing: 4) {
                 Text("Profiles").font(.title2.bold())
-                Text("A profile holds stick calibration, deadzones and vibration settings for one type of controller. The active profile applies to every controller of that type; switch profiles per game or per person.")
+                Text("A profile holds stick calibration, deadzones and vibration settings for one type of controller. Each controller keeps its own; the active one is the starting point for new controllers.")
                     .foregroundStyle(.secondary)
             }
             ForEach(ControllerKind.allCases) { kind in profileSection(kind) }
@@ -58,7 +58,7 @@ struct PlayersPane: View {
             }
             Spacer()
             Picker("Player", selection: Binding(get: { c.player }, set: { model.assign(c.id, toPlayer: $0) })) {
-                ForEach(1...4, id: \.self) { Text("Player \($0)").tag($0) }
+                ForEach(1...8, id: \.self) { Text("Player \($0)").tag($0) }
             }
             .frame(width: 130)
             Button(c.id == model.selected?.id ? "Selected" : "Select") { model.select(c.id) }
@@ -66,7 +66,7 @@ struct PlayersPane: View {
             Button { model.disconnect(c.id) } label: { Label("Turn off", systemImage: "power") }
                 .disabled(!model.canDisconnect(c.id))
                 .help(model.canDisconnect(c.id)
-                      ? "Turn this wireless controller off to save its battery. Press a button to reconnect."
+                      ? "Turn this wireless controller off to save its battery. \(c.kind.howToReconnect)"
                       : "On USB the controller runs from the Mac and charges, so it isn't using its battery. Unplug it to disconnect.")
         }
         .padding(12)
@@ -102,7 +102,8 @@ struct PlayersPane: View {
                         Button("Rename") { renaming = p.id; renameText = p.name }.buttonStyle(.borderless)
                         Button("Delete", role: .destructive) { model.deleteProfile(p.id) }
                             .buttonStyle(.borderless)
-                            .disabled(list.count <= 1)
+                            .disabled(p.id == activeID)
+                            .help(p.id == activeID ? "New controllers start with this one. Choose another starting point (●) to delete it." : "")
                     }
                 }
                 HStack {

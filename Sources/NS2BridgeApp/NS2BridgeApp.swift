@@ -30,6 +30,15 @@ struct NS2BridgeApp: App {
         if let i = args.firstIndex(of: "--screenshot-tour"), i + 1 < args.count {
             ScreenshotTour.folder = URL(fileURLWithPath: args[i + 1])
             ScreenshotTour.prepareDefaults()
+        } else {
+            // One copy at a time (they share the port and the settings): the one opened last wins, as an update needs.
+            let me = NSRunningApplication.current
+            let older = NSRunningApplication.runningApplications(withBundleIdentifier: Bundle.main.bundleIdentifier ?? "")
+                .filter { ($0.launchDate ?? .distantPast, $0.processIdentifier) < (me.launchDate ?? Date(), me.processIdentifier) }
+            older.forEach { $0.terminate() }
+            let limit = Date() + 5
+            while older.contains(where: { !$0.isTerminated }), Date() < limit { RunLoop.current.run(until: Date() + 0.05) }
+            older.filter { !$0.isTerminated }.forEach { $0.forceTerminate() }      // macOS refuses to quit a copy that shows a sheet
         }
         _model = State(initialValue: BridgeModel())
     }
@@ -60,34 +69,12 @@ struct MenuContent: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if model.controllers.isEmpty {
-                StatusRow()
-            } else {
-                ForEach(model.controllers) { c in
-                    HStack(spacing: 8) {
-                        PlayerBadge(player: c.player)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(c.kind.displayName + (c.transport == .bluetooth ? " · Bluetooth" : "")).font(.headline)
-                            Text(c.ready ? "\(c.rate) reports/s · \(Int((c.battery * 100).rounded()))%\(c.charging ? " ⚡︎" : "")" : "Setting up…")
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        if model.canDisconnect(c.id) {
-                            Button { model.disconnect(c.id) } label: { Image(systemName: "power") }
-                                .help("Turn off to save battery")
-                        }
-                    }
-                }
-            }
+            StatusRow()
             Divider()
             Button("Open NS2 Bridge…") {
                 openWindow(id: "main")
                 NSApp.activate(ignoringOtherApps: true)
             }
-            Button("Reconnect controllers") {
-                for c in model.controllers where c.kind.needsInit { model.select(c.id); model.reconnectSelected() }
-            }
-            .disabled(!model.controllers.contains { $0.kind.needsInit })
             if let u = model.availableUpdate {
                 Button("Update available: NS2 Bridge \(u.version)…") { model.downloadUpdate() }
             }
@@ -123,16 +110,12 @@ struct PlayerBadge: View {
     }
 }
 
-/// Menu bar label: one pill per connected controller, in player order, in that player's color
-/// (e.g. GC blue = P1, N64 red = P2, PC2 yellow = P3). Rendered to a color image: macOS would otherwise
-/// draw menu bar labels in a single color. A controller still setting up is shown faded.
 struct MenuBarLabel: View {
     let model: BridgeModel
     @Environment(\.openWindow) private var openWindow
 
-    // The controllers themselves are separate menu bar items (ControllerStatusItems): one pill each.
     var body: some View {
-        Image(systemName: model.anyConnected ? "gamecontroller.fill" : "gamecontroller")
+        Image(systemName: "gamecontroller")
             .onAppear { model.openMainWindow = { openWindow(id: "main") } }
     }
 }
@@ -170,7 +153,8 @@ struct StatusRow: View {
     @Environment(BridgeModel.self) private var model
 
     var color: Color {
-        guard let s = model.selected else { return model.hubError == nil ? .gray : .red }
+        if model.hubError != nil { return .red }
+        guard let s = model.selected else { return .gray }
         return s.ready ? .green : .yellow
     }
 
@@ -201,7 +185,7 @@ struct ControllerPicker: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            if model.controllers.isEmpty {
+            if model.controllers.isEmpty || model.hubError != nil {
                 StatusRow()
             }
             ForEach(model.controllers) { c in
@@ -262,8 +246,6 @@ enum Pane: String, CaseIterable, Identifiable {
     }
     /// Shown in Basic mode (everyday use). The rest appear in Advanced mode.
     var isBasic: Bool { [.players, .controller, .calibrate, .haptics, .games, .wireless, .battery, .setup].contains(self) }
-    /// Tabs whose tools act on the selected controller.
-    var usesSelection: Bool { [.controller, .calibrate, .buttons, .haptics, .motion, .latency, .battery, .diagnostics].contains(self) }
 }
 
 /// The intro plays once per launch, even if the window is closed and reopened.

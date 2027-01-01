@@ -35,6 +35,11 @@ public enum ControllerKind: String, Codable, Sendable, CaseIterable, Identifiabl
         case .gameCube: return "GameCube Controller"
         }
     }
+    /// After "Turn off": macOS reconnects the N64 by itself, a Switch 2 controller needs NS2 Bridge to look for it.
+    public var howToReconnect: String {
+        self == .n64 ? "Press a button to reconnect." : "To reconnect, click Connect wirelessly in the Wireless tab, then hold its SYNC button."
+    }
+
     public var shortName: String {
         switch self {
         case .switch2Pro: return "Switch 2 Pro"
@@ -172,7 +177,7 @@ public final class ConnectedController: @unchecked Sendable, Identifiable {
     }
 
     /// Identifies the physical controller across connections (for battery history).
-    public var identityKey: String { deviceKey ?? kind.rawValue }
+    public var identityKey: String { deviceKey ?? (isDemo ? id : kind.rawValue) }
 
     /// Stable identity of this physical controller, on any transport: the N64's Bluetooth address, or a
     /// one-way fingerprint of a Switch 2 controller's serial number. nil until it has been read.
@@ -203,7 +208,6 @@ public final class ConnectedController: @unchecked Sendable, Identifiable {
         self.hidID = hidID; self.locationID = locationID; self.player = player
     }
 
-    public var name: String { kind.displayName }
     public var label: String { "P\(player) · \(kind.shortName)\(transport == .bluetooth ? " · Bluetooth" : "")" }
 }
 
@@ -248,12 +252,10 @@ public final class ControllerHub {
     public private(set) var controllers: [ConnectedController] = []
     /// List, players, or readiness changed.
     public var onChange: (() -> Void)?
-    /// A report arrived from a controller (≈100–250/s per controller).
-    public var onInput: ((ConnectedController) -> Void)?
     public var onRawReport: ((ConnectedController, [UInt8]) -> Void)?
     public var onError: ((String) -> Void)?
     public var onBLEState: ((BLELink.State) -> Void)?
-    /// ForceFeedback plug-in to attach to every controller (nil = off). See ForceFeedbackRegistration.
+    /// ForceFeedback plug-in to attach to every controller (nil = detach it: off, or the app quits). See ForceFeedbackRegistration.
     public var forceFeedbackPlugin: URL? {
         didSet {
             for c in controllers {
@@ -261,13 +263,6 @@ public final class ControllerHub {
                 if let p = forceFeedbackPlugin { ForceFeedbackRegistration.register(p, on: svc) }
                 else { ForceFeedbackRegistration.unregister(on: svc) }
             }
-        }
-    }
-
-    /// Detach the plug-in from every controller (call when the app quits).
-    public func unregisterForceFeedback() {
-        for c in controllers {
-            if let hid = c.hidID, let svc = link.service(for: hid) { ForceFeedbackRegistration.unregister(on: svc) }
         }
     }
 
@@ -285,6 +280,14 @@ public final class ControllerHub {
                 selectReportFormat(c)
             }
         }
+    }
+
+    /// Call when the app quits: vibration ends, and controllers go back to the report format macOS describes.
+    public func prepareToQuit() {
+        controllers.forEach { $0.haptics.stopAll(forGood: true) }
+        motionEnabled = false
+        initQueue.sync {}
+        usleep(50_000)                                         // time for the last vibration frames
     }
 
     /// Motion for Bluetooth controllers regardless of `motionEnabled` (Motion not Off): over Bluetooth games
@@ -330,7 +333,6 @@ public final class ControllerHub {
         refreshRoutes()
         onChange?()
     }
-    public var playerOne: ConnectedController? { controllers.min { $0.player < $1.player } }
 
     public func start() {
         link.onDeviceChange = { [weak self] up, info in self?.deviceChanged(up, info) }
@@ -400,7 +402,8 @@ public final class ControllerHub {
 
     private func bleChanged(_ st: BLELink.State) {
         onBLEState?(st)
-        if case .connected = st, controller(id: "ble") == nil {
+        let connected = if case .connected = st { true } else { false }      // not the link's state by now: the next controller may be on it
+        if connected, controller(id: "ble") == nil {
             let kind = ControllerKind(productID: ble.productID) ?? .switch2Pro
             let c = ConnectedController(id: "ble", kind: kind, transport: .bluetooth, hidID: nil,
                                         locationID: 0, player: nextFreePlayer())
@@ -413,7 +416,8 @@ public final class ControllerHub {
             }
             if kind.hasMotion { selectReportFormat(c) }       // motion reports if wanted, else its own
             changed()
-        } else if !ble.isConnected, let i = controllers.firstIndex(where: { $0.id == "ble" }) {
+        } else if !connected, let i = controllers.firstIndex(where: { $0.id == "ble" }) {
+            controllers[i].haptics.stopAll()
             controllers.remove(at: i)
             changed()
         }
@@ -440,25 +444,22 @@ public final class ControllerHub {
     private func handle(_ r: [UInt8], from c: ConnectedController) {
         if c.kind == .n64, r.first == 0x21, r.count >= 17 {
             handleSwitch1Reply(r, for: c)
-            onRawReport?(c, r)
             return
         }
         c.lastRaw = r
         guard var input = ControllerInput.parse(r, kind: c.kind) else { onRawReport?(c, r); return }
         if c.kind == .switch2Pro, r.first == Report05.id {
-            // 0x05 has a voltage but no power flags: keep the last ones 0x09 reported.
-            if let prev = c.lastInput {
-                input.charging = prev.charging
-                input.externalPower = prev.externalPower
-                if prev.battery > 0 { input.battery = prev.battery }
-            } else {
-                input.externalPower = c.transport == .usb
-            }
-            if let mv = Report05.millivolts(r) { c.lastMillivolts = mv }
+            // shortcut: 0x05 has no known power flags, so the last ones from 0x09 stay: plugged in while motion runs over
+            // Bluetooth, it isn't shown as charging. Byte 34 may tell, once its values with and without a cable are known.
+            input.charging = c.lastInput?.charging ?? (c.transport == .usb)      // never "full" by mistake
+            input.externalPower = c.lastInput?.externalPower ?? (c.transport == .usb)
             if var m = c.motionDecoder.decode(r) {
                 m.gyro -= c.gyroBias.vector
                 input.motion = m
             }
+        }
+        if c.kind != .n64, let mv = c.battery?.millivolts {      // their own level ends at 8 of 9 and runs far ahead
+            input.battery = BatteryCurve.typicalLiPo.percent(millivolts: mv) / 100
         }
         for i in input.triggers.indices where i < c.triggerCals.count {
             input.triggers[i] = c.triggerCals[i].normalize(UInt8(max(0, min(255, (input.triggers[i] * 255).rounded()))))
@@ -468,7 +469,6 @@ public final class ControllerHub {
         c.reportCount += 1
         if !c.ready { c.ready = true; changed() }
         onRawReport?(c, r)
-        onInput?(c)
     }
 
     // MARK: Switch 2 wake-up
@@ -501,6 +501,7 @@ public final class ControllerHub {
                 if let serial, c.serial == nil { c.serial = serial; self?.changed() }
                 c.initInFlight = false
                 c.lastReport = Date()
+                if let self, self.reportFormat(for: c) != format { self.selectReportFormat(c) }   // motion switched meanwhile
                 if let err { self?.onError?(err) }
             }
         }
@@ -556,7 +557,7 @@ public final class ControllerHub {
     /// the sync button (Switch 2 family).
     public func disconnect(_ c: ConnectedController) {
         guard canDisconnect(c) else { return }
-        c.haptics.stopAll()
+        c.haptics.stopAll(forGood: c.id == "ble")              // the N64 may refuse to go
         if c.id == "ble" {
             ble.disconnect()                                   // controller idles, then sleeps
         } else if c.kind == .n64 {
@@ -576,7 +577,6 @@ public final class ControllerHub {
     // MARK: Demo mode
 
     private var demoTimer: DispatchSourceTimer?
-    public var demoRunning: Bool { demoTimer != nil }
 
     /// Show recorded controllers as if connected (Demo mode, documentation screenshots). Each clip loops; the
     /// Pro switches to report 0x05 with a gentle simulated rotation whenever motion is on, as the real one does.
@@ -637,7 +637,9 @@ public final class ControllerHub {
 
     /// Move a controller to a player slot, swapping with whoever had it.
     public func assign(_ c: ConnectedController, toPlayer p: Int) {
+        c.haptics.stopAll()                                    // a Switch game's stop goes to the player number
         if let other = controllers.first(where: { $0.player == p && $0 !== c }) {
+            other.haptics.stopAll()
             other.player = c.player
             setPlayerLights(other)
         }
@@ -698,7 +700,7 @@ public final class ControllerHub {
     /// Ask the controller for its battery voltage (and charge status on Switch 2).
     public func requestBattery(_ c: ConnectedController) {
         if c.isDemo {                                             // a plausible cell voltage, through the real parser
-            let mv = 3_950 + Int.random(in: -3...3)
+            let mv = 3_448 + Int.random(in: -3...3)
             handleSwitch2BatteryReply([0x0B, 0x01, 0x00, 0x03, 0x10, 0x78, 0, 0, UInt8(mv & 0xFF), UInt8(mv >> 8)], for: c)
             return
         }
@@ -706,6 +708,7 @@ public final class ControllerHub {
         case (.n64, _):
             switch1Subcommand(c, 0x50, [])                        // regulated voltage
         case (_, .bluetooth):
+            if c.serial == nil { ble.command(NS2Command.flashRead(address: 0x13000)) }       // its reply was lost
             ble.command([0x0B, 0x91, 0x01, 0x03, 0x00, 0x00, 0x00, 0x00])
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
                 self?.ble.command([0x0B, 0x91, 0x01, 0x04, 0x00, 0x00, 0x00, 0x00])
@@ -729,8 +732,7 @@ public final class ControllerHub {
     private func handleSwitch2BatteryReply(_ r: [UInt8], for c: ConnectedController) {
         guard r.count >= 10, r[0] == 0x0B else { return }
         if r[3] == 0x03 {
-            let mv = Int(r[8]) | Int(r[9]) << 8
-            if (2500...4600).contains(mv) { c.lastMillivolts = mv }
+            if let mv = Report05.millivolts(r, at: 8) { c.lastMillivolts = mv }
             publishBattery(c)
         } else if r[3] == 0x04 {
             c.lastStatusRaw = Array(r[8..<min(r.count, 12)])
@@ -771,15 +773,32 @@ public final class ControllerHub {
                            low: Double, high: Double, milliseconds: UInt32) {
         let target = routeLock.withLock { RumbleRoute.choose(rumbleRoutes, productID: productID, deviceID: deviceID, rank: rank) }
         guard let c = target else { return }
-        rumbleQueue.async {
+        rumbleQueue.async { [c] in
             c.stopWork?.cancel(); c.stopWork = nil
             let level = HapticLevel(low: low, high: high)
             c.haptics.setContinuous(left: level, right: level)
             if (low > 0 || high > 0), milliseconds > 0 {
-                let w = DispatchWorkItem { c.haptics.setContinuous(left: .off, right: .off) }
+                let w = DispatchWorkItem { [weak c] in c?.haptics.setContinuous(left: .off, right: .off) }
                 c.stopWork = w
                 self.rumbleQueue.asyncAfter(deadline: .now() + .milliseconds(Int(min(milliseconds, 65535))), execute: w)
             }
         }
+    }
+
+    /// Vibration from a Switch game (nxnative's engine) for one player: both motors with their own bands and
+    /// frequencies, held until the game sets the next value. The Switch 2 Pro plays it as HD rumble at the
+    /// game's own frequencies; the other controllers play the strength. Any thread.
+    public func switchVibration(_ v: SwitchVibration) {
+        let target = routeLock.withLock { rumbleRoutes.first { $0.player == v.player }?.item }
+        guard let c = target else { return }
+        rumbleQueue.async {
+            c.stopWork?.cancel(); c.stopWork = nil
+            c.haptics.setContinuous(left: SwitchVibration.level(v.left), right: SwitchVibration.level(v.right))
+        }
+    }
+
+    /// Vibration made from the game's sound, for every controller that has it on (`soundStrength`). Any thread.
+    public func soundVibration(left: HapticLevel, right: HapticLevel) {
+        for r in routeLock.withLock({ rumbleRoutes }) { r.item.haptics.setSound(left: left, right: right) }
     }
 }

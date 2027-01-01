@@ -8,6 +8,10 @@ public struct ControllerProfile: Codable, Identifiable, Equatable, Sendable {
     public var sticks: [StickCalibration]
     public var hapticsEnabled: Bool
     public var hapticsIntensity: Double
+    /// Extra vibration from the game's sound, and its strength 0…1 (nil in profiles of 1.0.0).
+    public var soundEnabled: Bool?
+    public var soundIntensity: Double?
+    public var soundStrength: Double { soundEnabled == true ? soundIntensity ?? 0.5 : 0 }
     /// Analog trigger ranges from the trigger test (GameCube: L, R). nil = learn automatically.
     public var triggers: [TriggerRange]?
 
@@ -44,10 +48,6 @@ public struct ProfileStore: Codable, Equatable, Sendable {
 
     /// Every kind always has at least a "Default" profile, and an active one.
     public mutating func ensureDefaults() {
-        // GameCube profiles made before its own default existed got the Pro's stick ranges: upgrade untouched ones.
-        for i in profiles.indices where profiles[i].kind == .gameCube && profiles[i].sticks.allSatisfy({ $0 == .default }) {
-            profiles[i].sticks = profiles[i].sticks.map { _ in ControllerKind.gameCube.defaultCalibration }
-        }
         for kind in ControllerKind.allCases {
             if !profiles.contains(where: { $0.kind == kind }) {
                 profiles.append(ControllerProfile(name: "Default", kind: kind))
@@ -118,7 +118,7 @@ public struct ProfileStore: Codable, Equatable, Sendable {
     public mutating func delete(_ id: UUID) {
         guard let p = profiles.first(where: { $0.id == id }), profiles(for: p.kind).count > 1 else { return }
         profiles.removeAll { $0.id == id }
-        assigned = assigned?.filter { $0.value != id }      // those controllers fall back to the default
         ensureDefaults()
+        assigned = assigned?.mapValues { $0 == id ? active[p.kind.rawValue]! : $0 }      // those controllers fall back to the default
     }
 }

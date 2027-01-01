@@ -21,9 +21,8 @@ public struct VirtualGamepad: Equatable, Sendable {
     /// SDL gamepad button numbers (same in SDL2 and SDL3).
     public enum Button: Int {
         case south, east, west, north, back, guide, start, leftStick, rightStick, leftShoulder, rightShoulder
-        case dpadUp, dpadDown, dpadLeft, dpadRight, misc1
+        case dpadUp, dpadDown, dpadLeft, dpadRight, misc1, rightPaddle1, leftPaddle1
     }
-    public static let buttonCount = 16
 
     public init(slot: UInt8, productID: UInt16) { self.slot = slot; self.productID = productID }
 
@@ -45,7 +44,7 @@ public struct VirtualGamepad: Equatable, Sendable {
             (.back, pad.share), (.guide, pad.home), (.start, pad.options), (.leftStick, pad.l3), (.rightStick, pad.r3),
             (.leftShoulder, pad.l1), (.rightShoulder, pad.r1),
             (.dpadUp, pad.dpadUp), (.dpadDown, pad.dpadDown), (.dpadLeft, pad.dpadLeft), (.dpadRight, pad.dpadRight),
-            (.misc1, pad.touch),
+            (.misc1, pad.touch), (.rightPaddle1, pad.backRight), (.leftPaddle1, pad.backLeft),
         ]
         for (b, on) in held where on { buttons |= 1 << UInt32(b.rawValue) }
         func axis(_ v: Double) -> Int16 { Int16(max(-32768, min(32767, (v * 32767).rounded()))) }

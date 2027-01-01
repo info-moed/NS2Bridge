@@ -16,7 +16,6 @@ public struct TriggerTestResult: Codable, Equatable, Sendable {
     public var clickAt: UInt8?          // raw value when the full-press click bit first set (nil = never)
     public var distinctSteps: Int       // different raw values seen on the way down (resolution)
     public var biggestJump: Int         // largest change between two reports (4 ms apart) while pressing
-    public var ghostClick: Bool         // click bit set with the trigger barely moved
     public var problems: [String]       // real faults: the test fails
     public var notes: [String] = []     // things worth knowing that don't fail it (e.g. pressed quickly)
 
@@ -105,7 +104,7 @@ public struct TriggerAnalyzer: Sendable {
             notes.append("\(steps) distinct positions seen. Pressing more slowly shows the travel in finer detail.")
         }
         var r = TriggerTestResult(name: name, rest: rest, restNoise: noise, peak: peak, clickAt: clickAt,
-                                  distinctSteps: steps, biggestJump: biggestJump, ghostClick: ghost, problems: p)
+                                  distinctSteps: steps, biggestJump: biggestJump, problems: p)
         r.notes = notes
         return r
     }

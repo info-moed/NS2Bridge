@@ -16,7 +16,7 @@ final class ControllerStatusItems: NSObject {
     private var shown: [ControllerSummary] = []
     private var pillRanges: [(id: String, range: ClosedRange<CGFloat>)] = []
     private var signature = ""
-    private var pendingClick: DispatchWorkItem?
+    private var pendingClick: Timer?
     /// Short, so a single click feels immediate; a double-click must land within it.
     private let doubleClickWindow = min(NSEvent.doubleClickInterval, 0.25)
 
@@ -28,7 +28,7 @@ final class ControllerStatusItems: NSObject {
     /// Called whenever the controller list changes (about once a second). Cheap when nothing changed.
     func update(_ controllers: [ControllerSummary]) {
         let sorted = controllers.sorted { $0.player < $1.player }
-        let sig = sorted.map { "\($0.id)|\($0.player)|\($0.kind.rawValue)|\($0.ready)|\($0.transport.rawValue)" }.joined(separator: ";")
+        let sig = sorted.map { "\($0.id)|\($0.player)|\($0.kind.rawValue)|\($0.ready)|\($0.transport.rawValue)|\(Int(($0.battery * 100).rounded()))" }.joined(separator: ";")
         defer { checkVisibility() }
         guard sig != signature else { return }
         signature = sig
@@ -75,18 +75,21 @@ final class ControllerStatusItems: NSObject {
         guard let event = NSApp.currentEvent else { return }
         let x = sender.convert(event.locationInWindow, from: nil).x
         let id = pillRanges.first { $0.range.contains(x) }?.id ?? pillRanges.min { abs($0.range.lowerBound - x) < abs($1.range.lowerBound - x) }?.id
-        pendingClick?.cancel()
+        pendingClick?.invalidate()
         if event.type == .rightMouseUp || event.modifierFlags.contains(.control) {
             showMenu(for: id, from: sender)
         } else if event.clickCount >= 2 {
             if let id { model?.confirmTurnOff(id) }
         } else {
-            let work = DispatchWorkItem { [weak self, weak sender] in
-                guard let self, let sender else { return }
-                self.showMenu(for: id, from: sender)
+            // Not the main queue: a menu opened from one of its blocks holds up every Bluetooth report until it closes.
+            let t = Timer(timeInterval: doubleClickWindow, repeats: false) { [weak self, weak sender] _ in
+                MainActor.assumeIsolated {
+                    guard let self, let sender else { return }
+                    self.showMenu(for: id, from: sender)
+                }
             }
-            pendingClick = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + doubleClickWindow, execute: work)
+            pendingClick = t
+            RunLoop.main.add(t, forMode: .common)
         }
     }
 
@@ -121,16 +124,8 @@ final class ControllerStatusItems: NSObject {
         if let u = model.availableUpdate {
             menu.addItem(MenuAction("Update Available: NS2 Bridge \(u.version)…") { model.downloadUpdate() })
         }
-        let help = NSMenu()
-        help.addItem(MenuAction("About NS2 Bridge") { model.showAbout() })
-        help.addItem(MenuAction("NS2 Bridge Help") { model.openURL(BridgeModel.Links.site) })
-        help.addItem(MenuAction("Troubleshooting") { model.openURL(BridgeModel.Links.site.appendingPathComponent("reference/troubleshooting.html")) })
-        help.addItem(MenuAction("Check for Updates…") { model.checkForUpdates(userInitiated: true) })
-        help.addItem(.separator())
-        help.addItem(MenuAction("Export Diagnostics Report…") { model.exportDiagnosticsFromMenu() })
-        help.addItem(MenuAction("Report an Issue…") { model.openURL(BridgeModel.Links.newIssue) })
         let helpItem = NSMenuItem(title: "Help", action: nil, keyEquivalent: "")
-        helpItem.submenu = help
+        helpItem.submenu = NSHostingMenu(rootView: HelpMenuItems().environment(model))
         menu.addItem(helpItem)
         menu.addItem(.separator())
         menu.addItem(MenuAction("Quit NS2 Bridge") { NSApp.terminate(nil) })

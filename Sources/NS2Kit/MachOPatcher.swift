@@ -47,25 +47,43 @@ public enum MachOPatcher {
         return true
     }
 
-    /// Removes any load command for `path` from every slice. Re-sign afterward.
-    public static func removeDylib(_ path: String, from url: URL) throws {
-        var d = [UInt8](try Data(contentsOf: url))
-        for off in try sliceOffsets(d) { removeFromSlice(&d, off, path) }
-        try Data(d).write(to: url, options: .atomic)   // new file: never rewrite a signed binary in place
+    /// The build's UUID (first slice): survives re-signing, changes when the game is updated.
+    static func uuid(_ url: URL) -> [UInt8]? {
+        guard let d = try? [UInt8](Data(contentsOf: url)), let off = try? sliceOffsets(d).first else { return nil }
+        var id: [UInt8]?
+        forEachCommand(d, off) { cmd, at, _ in if cmd == 0x1B { id = Array(d[(at + 8)..<(at + 24)]) } }    // LC_UUID
+        return id
+    }
+
+    /// The names in the symbol table of the arm64 slice (else the first), and whether each is imported. In code,
+    /// because `nm` only exists on Macs with Apple's developer tools.
+    static func symbols(_ url: URL) -> [(name: String, undefined: Bool)] {
+        guard let d = try? [UInt8](Data(contentsOf: url)), let offs = try? sliceOffsets(d),
+              let off = offs.first(where: { archName(d, $0) == "arm64" }) ?? offs.first else { return [] }
+        var out: [(name: String, undefined: Bool)] = []
+        forEachCommand(d, off) { cmd, at, _ in
+            guard cmd == 0x02 else { return }                                                    // LC_SYMTAB
+            let first = off + Int(u32le(d, at + 8)), names = off + Int(u32le(d, at + 16))
+            for s in stride(from: first, to: min(first + Int(u32le(d, at + 12)) * 16, d.count - 15), by: 16) where d[s + 4] & 0xE0 == 0 {
+                let name = d[min(names + Int(u32le(d, s)), d.count)...].prefix { $0 != 0 }      // 0xE0: debugging entry
+                out.append((String(decoding: name, as: UTF8.self), d[s + 4] & 0x0E == 0))
+            }
+        }
+        return out
     }
 
     // MARK: - Internals
 
-    static func u32le(_ d: [UInt8], _ o: Int) -> UInt32 { UInt32(d[o]) | UInt32(d[o+1]) << 8 | UInt32(d[o+2]) << 16 | UInt32(d[o+3]) << 24 }
-    static func u32be(_ d: [UInt8], _ o: Int) -> UInt32 { UInt32(d[o]) << 24 | UInt32(d[o+1]) << 16 | UInt32(d[o+2]) << 8 | UInt32(d[o+3]) }
-    static func u64le(_ d: [UInt8], _ o: Int) -> UInt64 { UInt64(u32le(d, o)) | UInt64(u32le(d, o + 4)) << 32 }
+    // Past the end of the file (a cut-short or damaged one) these give 0, which ends every walk.
+    static func u32le(_ d: [UInt8], _ o: Int) -> UInt32 { o + 4 > d.count ? 0 : UInt32(d[o]) | UInt32(d[o+1]) << 8 | UInt32(d[o+2]) << 16 | UInt32(d[o+3]) << 24 }
+    static func u32be(_ d: [UInt8], _ o: Int) -> UInt32 { o + 4 > d.count ? 0 : UInt32(d[o]) << 24 | UInt32(d[o+1]) << 16 | UInt32(d[o+2]) << 8 | UInt32(d[o+3]) }
     static func put32(_ d: inout [UInt8], _ o: Int, _ v: UInt32) { for i in 0..<4 { d[o + i] = UInt8((v >> (8 * UInt32(i))) & 0xFF) } }
 
     static func sliceOffsets(_ d: [UInt8]) throws -> [Int] {
         guard d.count >= 32 else { throw PatchError.notMachO }
         if u32be(d, 0) == FAT_MAGIC {
-            let n = Int(u32be(d, 4))
-            return (0..<n).map { Int(u32be(d, 8 + $0 * 20 + 8)) }
+            let n = min(Int(u32be(d, 4)), 16)
+            return (0..<n).map { Int(u32be(d, 8 + $0 * 20 + 8)) }.filter { u32le(d, $0) != 0xFEED_FACE }      // macOS never runs a 32-bit slice
         }
         guard u32le(d, 0) == MH_MAGIC_64 else { throw PatchError.notMachO }
         return [0]
@@ -77,6 +95,7 @@ public enum MachOPatcher {
         var p = off + 32
         for _ in 0..<ncmds {
             let cmd = u32le(d, p), size = Int(u32le(d, p + 4))
+            guard size >= 8, p + size <= d.count else { return }
             body(cmd, p, size)
             p += size
         }
@@ -114,7 +133,7 @@ public enum MachOPatcher {
         let cmdSize = (24 + name.count + 7) & ~7
         let ncmds = u32le(d, off + 16), sizeofcmds = Int(u32le(d, off + 20))
         let end = off + 32 + sizeofcmds
-        guard firstData != Int.max, end + cmdSize <= off + firstData else { throw PatchError.noSpace(arch: archName(d, off)) }
+        guard firstData != Int.max, ncmds < .max, end + cmdSize <= min(off + firstData, d.count) else { throw PatchError.noSpace(arch: archName(d, off)) }
         guard d[end..<(end + cmdSize)].allSatisfy({ $0 == 0 }) else { throw PatchError.noSpace(arch: archName(d, off)) }
         put32(&d, end, LC_LOAD_WEAK_DYLIB)
         put32(&d, end + 4, UInt32(cmdSize))
@@ -125,21 +144,5 @@ public enum MachOPatcher {
         for (i, b) in name.enumerated() { d[end + 24 + i] = b }
         put32(&d, off + 16, ncmds + 1)
         put32(&d, off + 20, UInt32(sizeofcmds + cmdSize))
-    }
-
-    static func removeFromSlice(_ d: inout [UInt8], _ off: Int, _ path: String) {
-        guard u32le(d, off) == MH_MAGIC_64 else { return }
-        var target: (at: Int, size: Int)?
-        forEachCommand(d, off) { cmd, at, size in
-            if (cmd == LC_LOAD_DYLIB || cmd == LC_LOAD_WEAK_DYLIB), dylibName(d, at, size) == path { target = (at, size) }
-        }
-        guard let t = target else { return }
-        let ncmds = u32le(d, off + 16), sizeofcmds = Int(u32le(d, off + 20))
-        let end = off + 32 + sizeofcmds
-        // Shift the following commands down and zero the freed tail.
-        d.replaceSubrange(t.at..<(end - t.size), with: d[(t.at + t.size)..<end])
-        for i in (end - t.size)..<end { d[i] = 0 }
-        put32(&d, off + 16, ncmds - 1)
-        put32(&d, off + 20, UInt32(sizeofcmds - t.size))
     }
 }

@@ -2,7 +2,9 @@ import Foundation
 
 /// Receives rumble requests from games running with ns2rumble.dylib (UDP 127.0.0.1:26761)
 /// and hands them to `onRumble` (the hub routes each one to the right controller). In the other direction it
-/// streams Bluetooth controllers to every running helper (`sendVirtual`), which presents them as SDL gamepads.
+/// streams Bluetooth controllers to every running helper (`sendVirtual`), which presents them as SDL gamepads,
+/// and every controller to helpers inside Switch games (nxnative's engine, `sendSwitch`), whose vibration
+/// comes back through `onSwitchVibration`.
 public final class GameRumbleServer: @unchecked Sendable {
     public static let port: UInt16 = 26761
 
@@ -35,6 +37,8 @@ public final class GameRumbleServer: @unchecked Sendable {
         public var isProblem: Bool { productID == ClassicDevice.n64 && !usesSDLDriver }
     }
     public var onEvent: ((Event) -> Void)?
+    /// A Switch game's vibration for one player (helper inside nxnative's engine). Called on the listener's queue.
+    public var onSwitchVibration: ((SwitchVibration) -> Void)?
 
     private let queue = DispatchQueue(label: "ns2.game-rumble", qos: .userInteractive)
     private var fd: Int32 = -1
@@ -42,9 +46,30 @@ public final class GameRumbleServer: @unchecked Sendable {
     /// Helpers that said hello or kept alive in the last 3 s: port → last seen (all on 127.0.0.1).
     private let helpersLock = NSLock()
     private var helpers: [UInt16: Date] = [:]
+    /// Helpers inside Switch games (keep-alive flag bit 0): port → last seen.
+    private var switchHelpers: [UInt16: Date] = [:]
+    private var gamesSeen: [Int32: Date] = [:]
 
     /// Games with the helper running right now.
     public var helperCount: Int { helpersLock.withLock { helpers.values.filter { -$0.timeIntervalSinceNow < 3 }.count } }
+    /// The processes of all of them, Switch games too.
+    public var games: [Int32] {
+        helpersLock.withLock { gamesSeen = gamesSeen.filter { -$0.value.timeIntervalSinceNow < 3 }; return Array(gamesSeen.keys) }
+    }
+    /// Switch games (nxnative) with the helper running right now.
+    public var switchHelperCount: Int {
+        helpersLock.withLock { switchHelpers.values.filter { -$0.timeIntervalSinceNow < 3 }.count }
+    }
+
+    /// Send every controller's current state to the helpers inside Switch games (any thread).
+    public func sendSwitch(_ pads: [SwitchPad]) {
+        let ports: [UInt16] = helpersLock.withLock {
+            switchHelpers = switchHelpers.filter { -$0.value.timeIntervalSinceNow < 3 }
+            return Array(switchHelpers.keys)
+        }
+        guard !ports.isEmpty else { return }
+        send(SwitchPad.packet(pads), to: ports)
+    }
 
     /// Send the Bluetooth controllers' current state to every running helper (any thread).
     public func sendVirtual(_ pads: [VirtualGamepad]) {
@@ -52,8 +77,12 @@ public final class GameRumbleServer: @unchecked Sendable {
             helpers = helpers.filter { -$0.value.timeIntervalSinceNow < 3 }
             return Array(helpers.keys)
         }
-        guard fd >= 0, !ports.isEmpty else { return }
-        let packet = VirtualGamepad.packet(pads)
+        guard !ports.isEmpty else { return }
+        send(VirtualGamepad.packet(pads), to: ports)
+    }
+
+    private func send(_ packet: [UInt8], to ports: [UInt16]) {
+        guard fd >= 0 else { return }
         for port in ports {
             var addr = sockaddr_in()
             addr.sin_family = sa_family_t(AF_INET)
@@ -105,7 +134,13 @@ public final class GameRumbleServer: @unchecked Sendable {
             DispatchQueue.main.async { self.onDriver?(r) }
         } else if magic == "NS2K" {                            // helper keep-alive (it wants Bluetooth gamepads)
             let port = UInt16(bigEndian: from.sin_port)
-            helpersLock.withLock { helpers[port] = Date() }
+            let switchGame = n >= 9 && buf[8] & 1 != 0          // inside a Switch game: it wants every controller
+            helpersLock.withLock {
+                if switchGame { switchHelpers[port] = Date() } else { helpers[port] = Date() }
+                gamesSeen[Int32(bitPattern: u32(4))] = Date()
+            }
+        } else if magic == "NS2Q", let v = SwitchVibration.parse(Array(buf[0..<n])) {
+            onSwitchVibration?(v)
         } else if magic == "NS2H" {
             let port = UInt16(bigEndian: from.sin_port)
             helpersLock.withLock { helpers[port] = Date() }

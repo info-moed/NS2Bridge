@@ -27,10 +27,12 @@ an **Update helper in game** button.
 
 Pushing a `v*` tag runs `.github/workflows/release.yml` on a GitHub macOS runner:
 
-1. `scripts/package.sh`: clean build, unit tests, universal app, `NS2Bridge-X.Y.Z-macOS.zip` and its SHA-256.
+1. `scripts/package.sh`: clean build, all tests, universal app, `NS2Bridge-X.Y.Z-macOS.zip` and its SHA-256.
 2. A privacy scan of the zip's contents (no home-folder paths, emails or serial numbers).
-3. A GitHub release with the versioned zip, a stable-named copy (`NS2Bridge-macOS.zip`, which the website's Download
-   button points at), the checksum, and the CHANGELOG section as notes.
+3. A GitHub release with the versioned zip, the same zip under a name that never changes (`NS2Bridge-macOS.zip`, for
+   links that always give the newest version), the checksum, and the CHANGELOG section as notes. Without a section
+   for this version in `CHANGELOG.md` the workflow stops before it publishes anything.
+
 That's all: the app's update check asks GitHub's Releases API directly, and the Homebrew tap
 (`info-moed/homebrew-tap`) checks daily for a new release, verifies its SHA-256 and bumps the cask by itself.
 

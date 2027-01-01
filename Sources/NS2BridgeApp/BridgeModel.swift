@@ -8,12 +8,14 @@ import UserNotifications
 struct LifeTestState: Equatable {
     var key: String
     var start: Date
+    var before: Double            // seconds the controller had run on battery until then
     var withRumble: Bool
 }
 
 struct LaunchSession: Equatable {
     var gamePath: String
     var name: String
+    var rumbles: Bool             // the game has rumble of its own
     var launched = false
     var helperLoaded: Int?        // SDL major version reported by the helper
     var rumbleSeen = false
@@ -104,10 +106,22 @@ final class BridgeModel {
         didSet { UserDefaults.standard.set(Array(verifiedGames), forKey: "games.verified") }
     }
     var analyzing: Set<String> = []
+
+    // Switch games (nxnative's engine: NX2Apple, nxnative)
+    /// Every Switch game found gets NS2 Bridge's controllers unless the player turned that game off.
+    var switchGamesAutomatic: Bool = UserDefaults.standard.object(forKey: "switchGames.auto") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(switchGamesAutomatic, forKey: "switchGames.auto"); refreshSwitchGames() }
+    }
+    /// The player's own choice per game (title ID → on), over the automatic one.
+    private var switchGameChoices: [String: Bool] = UserDefaults.standard.dictionary(forKey: "switchGames.choices") as? [String: Bool] ?? [:] {
+        didSet { UserDefaults.standard.set(switchGameChoices, forKey: "switchGames.choices") }
+    }
+    /// Title IDs whose settings file loads the helper right now.
+    private(set) var switchGamesOn: Set<String> = []
+    var switchGameError: String?
     var installing: Set<String> = []
     /// Live check for the most recent launch.
     var session: LaunchSession?
-    var gameLinkedPID: Int32?
     var gameRumbleEvents = 0
     /// Game path (or app name) → the drivers its SDL chose for Nintendo controllers, most recent run.
     var driverReports: [String: [GameRumbleServer.DriverReport]] = [:]
@@ -117,9 +131,7 @@ final class BridgeModel {
     var latencyTestEnds: Date?
     var latencyResult: LatencyMonitor.Snapshot?
     var bleState: BLELink.State = .idle
-    var bleRate = 0.0
-    var bleIntervalMs = 0.0
-    var bleJitterMs = 0.0
+    var bleTiming = LatencyMonitor.Snapshot()
     /// Bluetooth speed in effect (Fastest can fall back to Fast by itself).
     var bleSpeedInEffect: BluetoothSpeed = .standard
     /// Wanted Bluetooth speed for Switch 2 controllers (Wireless tab).
@@ -144,24 +156,30 @@ final class BridgeModel {
     /// When the Pro sends its motion report (0x05). While it does, SDL's generic backend can't read the Pro
     /// (see ControllerHub.motionEnabled), so Automatic only turns it on while an emulator is listening for
     /// that controller on the DSU server, and off again a few seconds after it stops.
-    var motionMode: MotionMode = BridgeModel.initialMotionMode() {
+    var motionMode = UserDefaults.standard.string(forKey: "motion.mode").flatMap(MotionMode.init(rawValue:)) ?? .automatic {
         didSet { UserDefaults.standard.set(motionMode.rawValue, forKey: "motion.mode"); updateMotion() }
     }
     /// Motion is flowing right now (the effective state).
     private(set) var motionEnabled = false
     /// A DSU client is listening for a controller with motion (drives Automatic).
     private(set) var emulatorWantsMotion = false
+    /// Switch games (nxnative's engine) running with the helper: they get every controller, gyro included.
+    private(set) var switchGamesRunning = 0
 
-    static func initialMotionMode(_ d: UserDefaults = .standard) -> MotionMode {
-        if let m = d.string(forKey: "motion.mode").flatMap(MotionMode.init(rawValue:)) { return m }
-        return d.bool(forKey: "motion.enabled") ? .on : .automatic       // 1.0 had an on/off switch
-    }
-
+    @ObservationIgnored private var gamesRunning = 0
     private func updateMotion() {
         hub.bluetoothMotion = motionMode != .off                        // games' virtual gamepads (helper)
         let slots = dsu.isRunning ? dsu.listeningSlots() : []
         emulatorWantsMotion = hub.controllers.contains { $0.kind.hasMotion && dsuSlots[$0.player].map(slots.contains) == true }
-        let want = motionMode == .on || (motionMode == .automatic && emulatorWantsMotion)
+        switchGamesRunning = gameServer.switchHelperCount
+        let running = gameServer.helperCount + switchGamesRunning
+        if running < gamesRunning {                                     // a game ended: it can't stop its rumble any more
+            for c in hub.controllers where lifeTest.map({ $0.withRumble && $0.key == c.identityKey }) != true {
+                c.haptics.setContinuous(left: .off, right: .off)
+            }
+        }
+        gamesRunning = running
+        let want = motionMode == .on || (motionMode == .automatic && (emulatorWantsMotion || switchGamesRunning > 0))
         guard want != motionEnabled else { return }
         motionEnabled = want
         hub.motionEnabled = want
@@ -180,18 +198,8 @@ final class BridgeModel {
     var gyroCal: GyroCalStep = .idle
     var triggerTest: TriggerTestStep = .idle
     /// Basic mode shows the everyday tabs; Advanced adds the diagnostic and specialist ones.
-    var advancedMode: Bool = BridgeModel.initialAdvancedMode() {
+    var advancedMode = UserDefaults.standard.bool(forKey: "ui.advanced") {
         didSet { UserDefaults.standard.set(advancedMode, forKey: "ui.advanced") }
-    }
-
-    /// Saved choice, or for people updating from a version without modes, Advanced: they already know
-    /// every tab, and Basic would hide some they used. New installs start in Basic.
-    static func initialAdvancedMode(_ d: UserDefaults = .standard) -> Bool {
-        if d.object(forKey: "ui.advanced") != nil { return d.bool(forKey: "ui.advanced") }
-        let earlierUse = ["profiles", "games", "sdl.enabled", "xbox.mode", "button.layout", "ff.enabled"]
-            .contains { d.object(forKey: $0) != nil }
-        if earlierUse { d.set(true, forKey: "ui.advanced") }
-        return earlierUse
     }
     /// The welcome guide has been completed or skipped once.
     var welcomeDone: Bool = UserDefaults.standard.bool(forKey: "welcome.done") {
@@ -199,7 +207,9 @@ final class BridgeModel {
     }
     /// The welcome guide is on screen: on every new installation (also over old settings, which macOS keeps
     /// when an app is deleted), or reopened from Setup.
-    var showWelcome = UserDefaults.standard.string(forKey: "welcome.install") != BridgeModel.installationID
+    var showWelcome = UserDefaults.standard.string(forKey: "welcome.install") != BridgeModel.installationID {
+        didSet { if !showWelcome { refreshSwitchGames() } }              // it waits for the guide
+    }
 
     /// This copy of the app: version plus the file identity of the installed bundle. A new install (unzipped or
     /// copied) is a new file, so it gets the welcome guide again; relaunching the same copy doesn't.
@@ -239,9 +249,10 @@ final class BridgeModel {
         checkingForUpdates = true
         Task { @MainActor in
             defer { checkingForUpdates = false }
-            UserDefaults.standard.set(Date(), forKey: "updates.lastCheck")
             do {
-                guard let latest = try await UpdateCheck.fetchLatest() else { throw URLError(.badServerResponse) }
+                let answer = try await UpdateCheck.fetchLatest()
+                UserDefaults.standard.set(Date(), forKey: "updates.lastCheck")     // GitHub answered; without a network, try again in an hour
+                guard let latest = answer else { throw URLError(.badServerResponse) }
                 if UpdateCheck.isNewer(latest.version, than: Self.appVersion) {
                     availableUpdate = latest
                 } else if userInitiated {
@@ -272,8 +283,7 @@ final class BridgeModel {
 
     static func whatsNewForThisLaunch() -> String? {
         let d = UserDefaults.standard
-        // Earlier builds didn't record their version: existing settings mean this launch is an update.
-        let previous = d.string(forKey: "app.lastVersion") ?? (d.object(forKey: "welcome.done") != nil ? "1.0" : nil)
+        let previous = d.string(forKey: "app.lastVersion")
         d.set(appVersion, forKey: "app.lastVersion")
         guard let previous, previous != appVersion,
               let url = Bundle.main.url(forResource: "CHANGELOG", withExtension: "md"),
@@ -297,9 +307,11 @@ final class BridgeModel {
     var demoMode = false {
         didSet {
             guard demoMode != oldValue else { return }
-            if demoMode { hub.startDemo(Self.demoClips()) } else { hub.stopDemo() }
+            if demoMode { hub.startDemo(Self.demoClips()) } else { hub.stopDemo(); demoProfiles = [:] }
         }
     }
+    /// What Demo mode's controllers were set to. Never saved: the first real controller would start with it.
+    private var demoProfiles: [ControllerKind: ControllerProfile] = [:] { didSet { applyProfiles() } }
 
     static func demoClips() -> [DemoClip] {
         Bundle.main.resourceURL.map { DemoClip.load(from: $0.appendingPathComponent("Demo")) } ?? []
@@ -315,21 +327,25 @@ final class BridgeModel {
     /// data file is deleted, and NS2 Bridge relaunches with the welcome guide. Game backups are kept if a game
     /// couldn't be restored, so nothing is lost.
     func resetEverything() {
-        var failed: [String] = []
-        for g in games where GameInstaller.isInstalled(g) {
-            do { try GameInstaller.uninstall(g) } catch { failed.append(g.deletingPathExtension().lastPathComponent) }
+        removeFromSwitchGames()
+        let backedUp = GameInstaller.backedUpGames, paths = Set(backedUp.map(\.path))      // also games off the list
+        for g in games.filter({ !paths.contains($0.path) }) + backedUp where GameInstaller.isInstalled(g) {
+            try? GameInstaller.uninstall(g)                    // copies of a game first: they need the backup of the one it was made from
         }
+        let left = games.filter(GameInstaller.isInstalled)     // what is still there, or can't be reached
+            + GameInstaller.backedUpGames.filter { GameInstaller.isInstalled($0) || !FileManager.default.fileExists(atPath: $0.path) }
+        let failed = Set(left.map { $0.deletingPathExtension().lastPathComponent }).sorted()
         sdlEnabled = false                                     // unsets the SDL settings, removes the login agent
-        SDLLoginAgent.update(nil)
         if launchAtLogin { setLaunchAtLogin(false) }
-        hub.unregisterForceFeedback()
+        hub.forceFeedbackPlugin = nil
+        saveQueue.sync {}                                      // no battery save lands after the folder is gone
         let fm = FileManager.default
         let support = GameInstaller.supportDir
         for item in (try? fm.contentsOfDirectory(at: support, includingPropertiesForKeys: nil)) ?? []
-        where !(item.lastPathComponent == "Backups" && !failed.isEmpty) {
+        where item.lastPathComponent != "Backups" {            // uninstall deleted the restored games' backups
             try? fm.removeItem(at: item)
         }
-        if failed.isEmpty { try? fm.removeItem(at: support) }
+        rmdir(support.appendingPathComponent("Backups").path); rmdir(support.path)      // only when empty
         if let id = Bundle.main.bundleIdentifier { UserDefaults.standard.removePersistentDomain(forName: id) }
         if !failed.isEmpty {
             // Remembered across the relaunch so the user can deal with those games.
@@ -339,7 +355,7 @@ final class BridgeModel {
         resetting = true
         let p = Process()                                      // reopen once this copy has quit
         p.executableURL = URL(fileURLWithPath: "/bin/sh")
-        p.arguments = ["-c", "sleep 1; /usr/bin/open \"$0\"", Bundle.main.bundlePath]
+        p.arguments = ["-c", "while kill -0 $1 2>/dev/null; do sleep 0.2; done; sleep 1; /usr/bin/open \"$0\"", Bundle.main.bundlePath, "\(getpid())"]
         try? p.run()
         NSApp.terminate(nil)
     }
@@ -378,27 +394,32 @@ final class BridgeModel {
     var selectedKind: ControllerKind { selected?.kind ?? .switch2Pro }
     /// A controller is selected and streaming.
     var isConnected: Bool { selected?.ready == true }
-    var anyConnected: Bool { !controllers.isEmpty }
 
     var statusText: String {
-        guard let s = selected else {
-            if let e = hubError { return "Couldn't start a controller: \(e)" }
-            return "No controller — plug in with a USB-C data cable"
-        }
+        if let e = hubError { return "Couldn't start a controller: \(e)" }
+        guard let s = selected else { return "No controller — plug in with a USB-C data cable" }
         return s.ready ? "\(s.kind.displayName)\(s.transport == .bluetooth ? " · Bluetooth" : "")" : "Setting up \(s.kind.displayName)…"
     }
 
     /// Active profile for the selected controller's kind.
-    var profile: ControllerProfile { profiles.profile(for: selectedKind, device: selectedController?.deviceKey) }
+    var profile: ControllerProfile { selectedController.map(profile(for:)) ?? profiles.activeProfile(for: selectedKind) }
+    /// Changed settings of the selected controller.
+    private func update(_ p: ControllerProfile) {
+        if selectedController?.isDemo == true { demoProfiles[p.kind] = p } else { profiles.update(p) }
+    }
 
     /// The profile a connected controller uses (its own, or its kind's default).
-    func profile(for c: ConnectedController) -> ControllerProfile { profiles.profile(for: c.kind, device: c.deviceKey) }
+    func profile(for c: ConnectedController) -> ControllerProfile {
+        c.isDemo ? demoProfiles[c.kind] ?? profiles.activeProfile(for: c.kind) : profiles.profile(for: c.kind, device: c.deviceKey)
+    }
     func profile(forID id: String) -> ControllerProfile? { hub.controller(id: id).map(profile(for:)) }
     func tag(forID id: String) -> String? { hub.controller(id: id)?.tag }
 
     /// Point a controller at another profile of its kind (remembered for that controller).
     func assignProfile(_ profileID: UUID, toController id: String) {
-        guard let c = hub.controller(id: id), let key = c.deviceKey else { profiles.setActive(profileID); return }
+        let c = hub.controller(id: id)
+        if let c, c.isDemo { demoProfiles[c.kind] = profiles.profiles.first { $0.id == profileID }; return }
+        guard let key = c?.deviceKey else { profiles.setActive(profileID); return }
         profiles.assign(profileID, to: key)
     }
     func calibration(_ stick: Int) -> StickCalibration { profile.calibration(stick) }
@@ -410,14 +431,47 @@ final class BridgeModel {
 
     var hapticsEnabled: Bool {
         get { profile.hapticsEnabled }
-        set { var p = profile; p.hapticsEnabled = newValue; profiles.update(p) }
+        set { var p = profile; p.hapticsEnabled = newValue; update(p) }
     }
     var hapticsIntensity: Double {
         get { profile.hapticsIntensity }
-        set { var p = profile; p.hapticsIntensity = newValue; profiles.update(p) }
+        set { var p = profile; p.hapticsIntensity = newValue; update(p) }
+    }
+    /// Extra vibration from the game's sound.
+    var soundEnabled: Bool {
+        get { profile.soundEnabled ?? false }
+        set {
+            if newValue, selectedController?.isDemo != true { gameSound.askForPermission() }
+            var p = profile; p.soundEnabled = newValue; update(p)
+        }
+    }
+    var soundIntensity: Double {
+        get { profile.soundIntensity ?? 0.5 }
+        set { var p = profile; p.soundIntensity = newValue; update(p) }
+    }
+    /// nil: not listening to a game. false: listening, but only silence so far.
+    var gameSoundHeard: Bool?
+    /// Only while a game runs and a connected controller has it on.
+    private func updateGameSound() {
+        let on = hub.controllers.contains { !$0.isDemo && $0.haptics.enabled && $0.haptics.soundStrength > 0 }
+        gameSound.listen(to: on ? gameServer.games + runningGames : [])
+        if gameSoundHeard != gameSound.heard { gameSoundHeard = gameSound.heard }
+    }
+    /// The games of the list that run now, however they were opened. Not Switch games: the helper names those that are on.
+    /// shortcut: the app's own process only, so a game that plays its sound from a second one (Wine, web games) isn't
+    /// heard; add the child processes once someone needs that.
+    private var runningGames: [Int32] {
+        let listed = games.filter { !isSwitchGame($0) }
+        return NSWorkspace.shared.runningApplications.filter { app in app.bundleURL.map { u in listed.contains { isGame(u, $0) } } ?? false }
+            .map(\.processIdentifier)
+    }
+    /// Whether a running app is this game. macOS runs a download that was never moved from a hidden copy with the same name.
+    private func isGame(_ app: URL, _ game: URL) -> Bool {
+        app.lastPathComponent == game.lastPathComponent
+            && (app.standardizedFileURL.path == game.standardizedFileURL.path || app.path.contains("/AppTranslocation/"))
     }
     func setDeadzone(_ v: Double, stick: Int) {
-        var p = profile; var c = p.calibration(stick); c.deadzone = v; p.setCalibration(c, stick: stick); profiles.update(p)
+        var p = profile; var c = p.calibration(stick); c.deadzone = v; p.setCalibration(c, stick: stick); update(p)
     }
 
     @ObservationIgnored let hub = ControllerHub()
@@ -428,11 +482,12 @@ final class BridgeModel {
     @ObservationIgnored private var timer: Timer?
     @ObservationIgnored private var tickCount = 0
     @ObservationIgnored private(set) lazy var gameServer = GameRumbleServer()
-    @ObservationIgnored private var pendingLaunch: (name: String, at: Date)?
-    @ObservationIgnored private var batteryStore: [String: BatteryRecord] = BridgeModel.loadBatteryStore()
+    @ObservationIgnored private var pendingLaunch: String?
+    @ObservationIgnored private var batteryStore: [String: BatteryRecord] = BatteryRecord.load(from: BridgeModel.batteryURL.deletingLastPathComponent())
     @ObservationIgnored private var alerted: Set<String> = []
     @ObservationIgnored private var lastBatterySave = Date()
     @ObservationIgnored let dsu = DSUServer()
+    @ObservationIgnored private let gameSound = GameSound()
     @ObservationIgnored private var dsuSlots: [Int: Int] = [:]      // player → DSU slot
     @ObservationIgnored private var gyroCalibrator = GyroCalibrator()
     @ObservationIgnored private var triggerAnalyzers: [TriggerAnalyzer] = []
@@ -443,16 +498,6 @@ final class BridgeModel {
         sdlEnabled = UserDefaults.standard.bool(forKey: "sdl.enabled")
         var store: ProfileStore = Self.load("profiles") ?? ProfileStore()
         store.ensureDefaults()
-        // One-time migration of the single-controller settings from earlier versions.
-        if UserDefaults.standard.object(forKey: "cal.left") != nil {
-            var p = store.activeProfile(for: .switch2Pro)
-            if let l: StickCalibration = Self.load("cal.left") { p.setCalibration(l, stick: 0) }
-            if let r: StickCalibration = Self.load("cal.right") { p.setCalibration(r, stick: 1) }
-            p.hapticsEnabled = UserDefaults.standard.object(forKey: "haptics.enabled") as? Bool ?? true
-            p.hapticsIntensity = UserDefaults.standard.object(forKey: "haptics.intensity") as? Double ?? 1.0
-            store.update(p)
-            for k in ["cal.left", "cal.right", "haptics.enabled", "haptics.intensity"] { UserDefaults.standard.removeObject(forKey: k) }
-        }
         profiles = store
 
         hub.onChange = { [weak self] in MainActor.assumeIsolated { self?.controllersChanged() } }
@@ -478,8 +523,9 @@ final class BridgeModel {
         applyForceFeedback()
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
-                self?.hub.unregisterForceFeedback()      // leave controllers exactly as macOS set them up
-                if self?.resetting != true { self?.saveBatteryStore() }
+                self?.hub.forceFeedbackPlugin = nil      // leave controllers exactly as macOS set them up
+                self?.hub.prepareToQuit()
+                if self?.resetting != true { self?.saveBatteryStore(); self?.saveQueue.sync {} }
             }
         }
 
@@ -487,24 +533,27 @@ final class BridgeModel {
         gameServer.onRumble = { e in    // runs on the listener queue: no main-thread hop
             hub.gameRumble(productID: e.productID, deviceID: e.deviceID, rank: e.rank, low: e.low, high: e.high, milliseconds: e.durationMs)
         }
-        gameServer.onHello = { [weak self] pid, sdl in MainActor.assumeIsolated {
+        gameServer.onSwitchVibration = { v in hub.switchVibration(v) }   // listener queue, like onRumble
+        gameSound.onLevels = { l, r in hub.soundVibration(left: l, right: r) }      // audio queue
+        gameServer.onHello = { [weak self] _, sdl in MainActor.assumeIsolated {
             guard let self else { return }
-            self.gameLinkedPID = pid; self.pendingLaunch = nil
+            self.pendingLaunch = nil
             if self.session?.helperLoaded == nil { self.session?.helperLoaded = sdl }
         } }
         gameServer.onDriver = { [weak self] r in MainActor.assumeIsolated { self?.driverReported(r) } }
         gameServer.onEvent = { [weak self] e in MainActor.assumeIsolated {
             guard let self else { return }
             self.gameRumbleEvents += 1; self.lastGameRumble = e
-            if var s = self.session, e.low > 0 || e.high > 0 {
+            if var s = self.session, !s.rumbleSeen, e.low > 0 || e.high > 0 {
                 s.rumbleSeen = true; self.session = s
                 self.verifiedGames.insert(s.gamePath)
             }
         } }
         do { try gameServer.start() } catch { gameBridgeError = "\(error)" }
-        for g in games where analyses[g.path]?.changesControllerDrivers == nil { analyze(g) }   // missing, or from an older version
+        for g in games where FileManager.default.fileExists(atPath: g.path) { analyze(g) }      // each may have been updated
         if sdlEnabled { applySDL() }
         refreshInstalledGameSettings()          // mappings may have changed with this version
+        refreshSwitchGames()                    // found, and pointed at this copy's helper
 
         timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.publish() }
@@ -514,18 +563,20 @@ final class BridgeModel {
     // MARK: - Controllers
 
     private func controllersChanged() {
+        let before = selected?.id
         controllers = hub.controllers.map {
             ControllerSummary(id: $0.id, kind: $0.kind, player: $0.player, transport: $0.transport,
                               battery: $0.lastInput?.battery ?? 0, charging: $0.lastInput?.charging ?? false,
                               rate: $0.reportsPerSecond, ready: $0.ready)
         }
         statusItems?.update(controllers)
-        if let id = selectedID, !controllers.contains(where: { $0.id == id }) { selectedID = nil }
-        if !controllers.isEmpty { hubError = nil }
+        if selected?.id != before { selectedID = nil; selectionChanged() }      // gone, or another one is Player 1 now
+        if before != nil || !controllers.isEmpty, controllers.allSatisfy(\.ready) { hubError = nil }     // solved, or unplugged
         applyProfiles()
+        alerted.formIntersection(hub.controllers.map(\.identityKey))      // unplugged: the next charge alerts again
         for c in hub.controllers { c.gyroBias = gyroBiases[c.identityKey] ?? .zero }
-        // DSU slots follow player numbers; clear slots nobody holds any more.
-        dsuSlots = DSUServer.slots(forPlayers: hub.controllers.map(\.player))
+        // DSU slots follow player numbers; clear slots nobody holds any more. Demo mode's controllers press no buttons there.
+        dsuSlots = DSUServer.slots(forPlayers: hub.controllers.filter { !$0.isDemo }.map(\.player))
         let held = Set(dsuSlots.values)
         for slot in 0..<4 where !held.contains(slot) { dsu.update(slot: slot, pad: nil) }
     }
@@ -541,17 +592,36 @@ final class BridgeModel {
         if created { profiles = store; return }                 // didSet calls this again with the new profiles
         for c in hub.controllers {
             let p = profile(for: c)
-            c.haptics.enabled = p.hapticsEnabled
-            c.haptics.intensity = p.hapticsIntensity
+            if c.haptics.enabled != p.hapticsEnabled { c.haptics.enabled = p.hapticsEnabled }
+            if c.haptics.intensity != p.hapticsIntensity { c.haptics.intensity = p.hapticsIntensity }
+            if c.haptics.soundStrength != p.soundStrength { c.haptics.soundStrength = p.soundStrength }
             if c.triggerRanges != p.triggers { c.triggerRanges = p.triggers }
         }
+        let sticks = Self.rescaledInGames.map(gameSticks)
+        if sticks != writtenSticks { writtenSticks = sticks; refreshInstalledGameSettings() }
+    }
+    @ObservationIgnored private var writtenSticks: [[StickCalibration]] = []
+
+    /// Controllers SDL reads through IOKit: the helper rescales their sticks so full tilt = 100%.
+    private static let rescaledInGames = [ControllerKind.switch2Pro, .gameCube]
+
+    /// Games can't tell two identical controllers apart here, so they get the lowest-numbered player's own profile (on USB
+    /// first: the helper rescales only those); with none connected, that of the only controller of this kind NS2 Bridge knows, or else the kind's default.
+    private func gameSticks(_ kind: ControllerKind) -> [StickCalibration] {
+        if let c = hub.controllers.filter({ $0.kind == kind && !$0.isDemo })
+            .min(by: { ($0.transport == .usb ? 0 : 1, $0.player) < ($1.transport == .usb ? 0 : 1, $1.player) }) { return profile(for: c).sticks }
+        let own = profiles.profiles(for: kind).filter { !profiles.devices(using: $0.id).isEmpty }
+        return (own.count == 1 ? own[0] : profiles.activeProfile(for: kind)).sticks
     }
 
     private func selectionChanged() {
+        if capturing { toggleCapture() }                        // the recording was of the controller shown until now
+        motion = nil; gyroCal = .idle
         batteryReading = nil
         batteryRecord = selectedController.flatMap { batteryStore[$0.identityKey] }
         prevRaw = []; act = [Double](repeating: 0, count: 64)
-        trails = [[], []]; calStep = .idle; latencyResult = nil; latencyTestEnds = nil
+        if testLow > 0 || testHigh > 0 { stopHaptics() }        // the test was for the controller shown until now
+        trails = [[], []]; calStep = .idle; triggerTest = .idle; latencyResult = nil; latencyTestEnds = nil
         input = nil; proState = nil; n64State = nil; gcState = nil; raw = []
         orientationFilter = OrientationFilter()
     }
@@ -574,7 +644,7 @@ final class BridgeModel {
         NSApp.activate(ignoringOtherApps: true)
         if canDisconnect(id) {
             alert.messageText = "Turn off \(name)?"
-            alert.informativeText = "It turns off to save its battery. Press a button\(c.kind == .n64 ? "" : " or its sync button") to reconnect."
+            alert.informativeText = "It turns off to save its battery. \(c.kind.howToReconnect)"
             alert.addButton(withTitle: "Turn Off")
             alert.addButton(withTitle: "Open Settings")
             alert.addButton(withTitle: "Cancel")
@@ -598,12 +668,7 @@ final class BridgeModel {
     func disconnect(_ id: String) {
         guard let c = hub.controller(id: id) else { return }
         hub.disconnect(c)
-        message = "\(c.kind.displayName) turned off. Press a button\(c.kind == .n64 ? "" : " (or its sync button)") to reconnect."
-    }
-
-    func makePlayerOne(_ id: String) {
-        guard let c = hub.controller(id: id) else { return }
-        hub.assign(c, toPlayer: 1)
+        message = "\(c.kind.displayName) turned off. \(c.kind.howToReconnect)"
     }
 
     func assign(_ id: String, toPlayer p: Int) {
@@ -618,7 +683,7 @@ final class BridgeModel {
     private func ingest(_ r: [UInt8], from c: ConnectedController) {
         if c.kind == .gameCube, c.id == selected?.id, let gc = GCState(report: r) { feedTriggerTest(gc) }
         if let i = c.lastInput { seen[c.id, default: []].formUnion(i.pressed) }
-        if dsuEnabled, dsu.isRunning, let slot = dsuSlots[c.player], let i = c.lastInput {
+        if dsuEnabled, dsu.isRunning, !c.isDemo, let slot = dsuSlots[c.player], let i = c.lastInput {
             dsu.update(slot: slot, pad: dsuPad(c, i))
         }
         // Games can't see Switch 2 controllers over Bluetooth: the helper inside each running game presents
@@ -627,6 +692,11 @@ final class BridgeModel {
             var pad = dsuPad(c, i)
             if motionMode == .off { pad.motion = nil }
             gameServer.sendVirtual([VirtualGamepad(slot: UInt8(c.player), kind: c.kind, pad: pad, layout: buttonLayout)])
+        }
+        // Switch games (nxnative's engine) see no controller of NS2 Bridge's on their own: the helper inside each
+        // gets every controller, at its native Switch button positions.
+        if !c.isDemo, let i = c.lastInput, gameServer.switchHelperCount > 0 {
+            gameServer.sendSwitch([switchPad(c, i)])
         }
         if c.id == selected?.id, r.first == Report05.id, let m = c.lastInput?.motion { orientationFilter.update(m) }
         if case .measuring = gyroCal, c.id == gyroCalID, r.first == Report05.id, let m = c.lastInput?.motion {
@@ -638,16 +708,28 @@ final class BridgeModel {
             act[i] = changed ? min(1, act[i] + 0.15) : act[i] * 0.985
         }
         prevRaw = r
-        if let writer { writer.append(r); captureCount = writer.count }
+        if let writer {
+            do { try writer.append(r); captureCount = writer.count } catch {
+                writer.close(); self.writer = nil; capturing = false
+                message = "Recording stopped after \(captureCount) reports: \(error.localizedDescription)"
+            }
+        }
     }
 
     private func publish() {
         tickCount += 1
-        if tickCount % 30 == 0 { updateMotion() }                      // twice a second: DSU listeners come and go
-        bleRate = hub.ble.measuredRate
-        bleIntervalMs = hub.ble.measuredIntervalMs
-        bleJitterMs = hub.ble.jitterMs
-        bleSpeedInEffect = hub.ble.effectiveSpeed
+        if tickCount % 30 == 0 { updateMotion(); updateGameSound() }   // twice a second: DSU listeners and games come and go
+        if tickCount % 1200 == 0 {                                     // every 20 s: games packed meanwhile, a port free again
+            Task { refreshSwitchGames(await Task.detached { SwitchGames.discover(in: Self.switchGameFolders) }.value) }
+            if gameBridgeError != nil, (try? gameServer.start()) != nil { gameBridgeError = nil }
+            if dsuError != nil { applyDSU() }
+        }
+        let ble = hub.controller(id: "ble")
+        if bleSpeedInEffect != hub.ble.effectiveSpeed {                // set here, or dropped by itself: measure afresh
+            bleSpeedInEffect = hub.ble.effectiveSpeed
+            ble?.latency.reset()
+        }
+        if tickCount % 15 == 0 { bleTiming = ble?.latency.snapshot() ?? .init() }
         guard let c = selectedController else {
             if input != nil { input = nil; proState = nil; n64State = nil; gcState = nil }
             return
@@ -706,8 +788,7 @@ final class BridgeModel {
         }
         var p = profile
         for (k, c) in results.enumerated() { p.setCalibration(c!, stick: k) }
-        profiles.update(p)
-        refreshInstalledGameSettings()                    // games get the new stick range too
+        update(p)
         let centers = results.enumerated().map { String(format: "%@ center %.0f, %.0f", selectedKind.stickNames[$0.offset], $0.element!.x.center, $0.element!.y.center) }
         calStep = .done("Saved to profile “\(p.name)”. " + centers.joined(separator: " · "))
     }
@@ -736,8 +817,9 @@ final class BridgeModel {
             }
         case .press(let i):
             triggerAnalyzers[i].addPress(raw[i], click: clicks[i])
-            // Done with this trigger once it has clicked and come back to rest.
-            if triggerAnalyzers[i].clicked, Int(raw[i]) <= Int(triggerAnalyzers[i].restMedian) + 15 {
+            // Done with this trigger once it was pressed (clicked or not: `result()` tells) and came back to rest.
+            let a = triggerAnalyzers[i], rest = Int(a.restMedian)
+            if a.clicked || Int(a.peakValue) >= rest + 40, Int(raw[i]) <= rest + 15 {
                 if i == 0 { triggerTest = .press(1) } else { finishTriggerTest() }
             }
         default:
@@ -747,7 +829,7 @@ final class BridgeModel {
 
     private func finishTriggerTest() {
         let results = triggerAnalyzers.map { $0.result() }
-        save("trigger.test.last", results)                // readable with `defaults read local.ns2bridge trigger.test.last`
+        if selectedController?.isDemo != true { save("trigger.test.last", results) }      // readable with `defaults read local.ns2bridge trigger.test.last`
         let pass = results.allSatisfy(\.passed)
         if pass { saveTriggerRanges(results) }
         triggerTest = .done(results, saved: pass)
@@ -757,14 +839,14 @@ final class BridgeModel {
     func saveTriggerRanges(_ results: [TriggerTestResult]) {
         var p = profile
         p.triggers = results.map(\.range)
-        profiles.update(p)
+        update(p)
         if case .done(let r, _) = triggerTest { triggerTest = .done(r, saved: true) }
     }
 
     func resetTriggerRanges() {
         var p = profile
         p.triggers = nil
-        profiles.update(p)
+        update(p)
         triggerTest = .idle
     }
 
@@ -774,8 +856,7 @@ final class BridgeModel {
             var d = selectedKind.defaultCalibration; d.deadzone = p.calibration(k).deadzone
             p.setCalibration(d, stick: k)
         }
-        profiles.update(p)
-        refreshInstalledGameSettings()
+        update(p)
         calStep = .idle
     }
 
@@ -795,6 +876,7 @@ final class BridgeModel {
         guard let r = c.battery else { return }
         let key = c.identityKey
         var rec = batteryStore[key] ?? BatteryRecord(key: key, kind: c.kind)
+        let wasCharging = rec.samples.last?.charging == true
         rec.add(r)
         if var run = rec.calibration, run.stage != .done {
             run.add(r)
@@ -809,14 +891,16 @@ final class BridgeModel {
             rec.calibration = run
         }
         batteryStore[key] = rec
+        if let t = lifeTest, t.withRumble, t.key == key {      // a game's vibration or a reconnect may have ended it
+            let load = HapticLevel(r.charging || r.externalPower ? 0 : 0.3)
+            c.haptics.setContinuous(left: load, right: load)
+        }
 
-        // Charge alert: controllers can't be told to stop charging, so tell the user to unplug.
+        // Charge alert, once per charge: controllers can't be told to stop charging, so tell the user to unplug.
         let pct = rec.percent(r)
-        if r.charging {
-            if chargeAlertEnabled, pct >= chargeAlertPercent, !alerted.contains(key) {
-                alerted.insert(key)
-                fireChargeAlert(c, percent: pct)
-            }
+        if r.charging || r.externalPower {
+            let due = r.charging ? pct >= chargeAlertPercent : wasCharging && r.isFull      // full can come below the limit
+            if due, chargeAlertEnabled, !c.isDemo, alerted.insert(key).inserted { fireChargeAlert(c, percent: pct) }
         } else {
             alerted.remove(key)
         }
@@ -851,10 +935,10 @@ final class BridgeModel {
 
     func finishBatteryCalibrationNow() {
         guard let key = selectedIdentity, var rec = batteryStore[key], var run = rec.calibration else { return }
+        guard let curve = run.curve() else { message = "Not enough data yet: it needs at least 10 minutes of running on battery."; return }
+        message = "Calibration saved from \(Int(run.dischargeMinutes)) minutes of data."
         run.stage = .done
-        if let curve = run.curve() { rec.curve = curve; message = "Calibration saved from \(Int(run.dischargeMinutes)) minutes of data." }
-        else { message = "Not enough data yet: it needs at least 10 minutes of running on battery." }
-        rec.calibration = run
+        rec.curve = curve; rec.calibration = run
         batteryStore[key] = rec; batteryRecord = rec; saveBatteryStore()
     }
 
@@ -872,42 +956,52 @@ final class BridgeModel {
 
     func startLifeTest(withRumble: Bool) {
         guard let key = selectedIdentity else { return }
-        lifeTest = LifeTestState(key: key, start: Date(), withRumble: withRumble)
+        lifeTest = LifeTestState(key: key, start: Date(), before: batteryStore[key]?.batterySeconds ?? 0, withRumble: withRumble)
         if withRumble { selectedController?.haptics.setContinuous(left: HapticLevel(0.3), right: HapticLevel(0.3)) }
+    }
+
+    /// Time on battery since the life test began: switched off or charging doesn't count.
+    var lifeTestMinutes: Double { lifeTest.map { ((batteryStore[$0.key]?.batterySeconds ?? 0) - $0.before) / 60 } ?? 0 }
+
+    func cancelLifeTest() {
+        guard let t = lifeTest else { return }
+        lifeTest = nil
+        if t.withRumble { for c in hub.controllers where c.identityKey == t.key { c.haptics.setContinuous(left: .off, right: .off) } }
     }
 
     func stopLifeTest() {
         guard let t = lifeTest else { return }
-        lifeTest = nil
-        if t.withRumble { for c in hub.controllers where c.identityKey == t.key { c.haptics.setContinuous(left: .off, right: .off) } }
-        guard var rec = batteryStore[t.key] else { return }
-        let window = Date().timeIntervalSince(t.start)
-        guard window >= 5 * 60, let rate = rec.ratePerHour(window: window), rate < 0 else {
-            message = "Life test needs at least 5 minutes on battery (not charging) to measure a drain rate."
+        let minutes = lifeTestMinutes
+        guard minutes >= 30 else {                              // the voltage moves about one step in 5 minutes
+            message = "The life test needs at least 30 minutes on battery. It keeps running."
+            return
+        }
+        cancelLifeTest()
+        var played = batteryStore[t.key]
+        while let s = played?.samples.last, s.charging || s.external { played?.samples.removeLast() }       // plugged in before the click
+        guard var rec = batteryStore[t.key], let rate = played?.ratePerHour(window: Date().timeIntervalSince(t.start)), rate < 0 else {
+            message = "The life test found no steady drain. It needs at least 30 minutes of play on battery, without charging."
             return
         }
         let drain = -rate
-        rec.lifeTests.append(LifeTestResult(date: Date(), minutes: window / 60, drainPerHour: drain,
+        rec.lifeTests.append(LifeTestResult(date: Date(), minutes: minutes, drainPerHour: drain,
                                             withRumble: t.withRumble, projectedHoursFull: 100 / drain))
-        batteryStore[t.key] = rec; batteryRecord = rec; saveBatteryStore()
+        batteryStore[t.key] = rec; saveBatteryStore()
+        if t.key == selectedIdentity { batteryRecord = rec }
         message = String(format: "Life test: %.1f %%/hour → about %.1f hours from a full charge.", drain, 100 / drain)
     }
 
     private static var batteryURL: URL {
-        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("NS2Bridge", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir.appendingPathComponent("battery.json")
+        try? FileManager.default.createDirectory(at: GameInstaller.supportDir, withIntermediateDirectories: true)
+        return GameInstaller.supportDir.appendingPathComponent(BatteryRecord.fileName)
     }
 
-    private static func loadBatteryStore() -> [String: BatteryRecord] {
-        guard let d = try? Data(contentsOf: batteryURL) else { return [:] }
-        return (try? JSONDecoder().decode([String: BatteryRecord].self, from: d)) ?? [:]
-    }
+    @ObservationIgnored private let saveQueue = DispatchQueue(label: "ns2.battery-save", qos: .utility)
 
     func saveBatteryStore() {
         lastBatterySave = Date()
-        if let d = try? JSONEncoder().encode(batteryStore) { try? d.write(to: Self.batteryURL, options: .atomic) }
+        let store = batteryStore.filter { !$0.key.hasPrefix("demo:") }, url = Self.batteryURL
+        saveQueue.async { if let d = try? JSONEncoder().encode(store) { try? d.write(to: url, options: .atomic) } }
     }
 
     // MARK: - Profiles
@@ -1005,7 +1099,10 @@ final class BridgeModel {
     /// The report on screen (Diagnostics tab or Help menu), nil when closed.
     var diagnosticsReport: String?
 
-    func showDiagnosticsReport() { diagnosticsReport = makeDiagnosticsReport() }
+    func showDiagnosticsReport() {
+        // Reading the system log takes seconds: not on the thread that carries controller input.
+        Task { diagnosticsReport = makeDiagnosticsReport(log: await Task.detached { Diagnostics.recentLog() }.value) }
+    }
 
     func copyDiagnosticsReport(_ text: String) {
         NSPasteboard.general.clearContents()
@@ -1023,11 +1120,10 @@ final class BridgeModel {
         catch { message = "Couldn't save: \(error.localizedDescription)" }
     }
 
-    /// Project links (help, issues, releases).
+    /// Project links (help, issues).
     enum Links {
         static let site = URL(string: "https://info-moed.github.io/NS2Bridge/")!
         static let newIssue = URL(string: "https://github.com/info-moed/NS2Bridge/issues/new/choose")!
-        static let releases = URL(string: "https://github.com/info-moed/NS2Bridge/releases")!
         static let repository = URL(string: "https://github.com/info-moed/NS2Bridge")!
         static func guide(_ page: String) -> URL { site.appendingPathComponent("guide/\(page).html") }
     }
@@ -1057,7 +1153,7 @@ final class BridgeModel {
 
     /// Everything useful for a bug report, scrubbed of personal data (`Diagnostics.scrub`): versions, Mac,
     /// settings, controllers, Bluetooth, latency, games, and this app's recent log. Shown before it's saved.
-    func makeDiagnosticsReport() -> String {
+    func makeDiagnosticsReport(log: [String]) -> String {
         let info = Bundle.main.infoDictionary ?? [:]
         let helper = Bundle.main.url(forResource: "ns2rumble", withExtension: "dylib").map(GameInstaller.helperVersion) ?? 0
         let on = { (b: Bool) in b ? "on" : "off" }
@@ -1068,6 +1164,8 @@ final class BridgeModel {
         lines.append("- \(ProcessInfo.processInfo.operatingSystemVersionString) · \(Diagnostics.macModel)")
         lines += ["", "## Settings", ""]
         lines.append("- Motion \(motionMode.rawValue) · DSU \(on(dsuEnabled))\(dsuError.map { " (error: \($0))" } ?? "") · \(dsuClients) DSU client(s)")
+        lines.append("- Switch games: automatic \(on(switchGamesAutomatic)) · \(switchGamesOn.count) on · \(gameServer.switchHelperCount) running\(gameBridgeError.map { " · rumble link error: \($0)" } ?? "")")
+        lines.append("- Vibration from the game's sound: \(gameSoundHeard.map { $0 ? "sound heard" : "only silence so far" } ?? "not listening")")
         lines.append("- SDL settings \(on(sdlEnabled)) · force feedback \(on(forceFeedbackEnabled)) · Xbox mode \(on(xboxMode)) · layout \(buttonLayout.rawValue)")
         lines.append("- Bluetooth speed \(bluetoothSpeed.rawValue) (in effect: \(bleSpeedInEffect.rawValue)) · advanced \(on(advancedMode)) · demo \(on(demoMode))")
         lines += ["", "## Controllers", ""]
@@ -1077,7 +1175,7 @@ final class BridgeModel {
             lines.append("- P\(c.player) \(c.kind.displayName) · \(c.transport.rawValue)\(c.isDemo ? " (demo)" : "") · \(c.reportsPerSecond) reports/s · battery \(i.map { "\(Int($0.battery * 100))%" } ?? "?")\(i?.charging == true ? " charging" : "") · profile “\(profile(for: c).name)”\(c.ready ? "" : " · not ready")")
         }
         lines += ["", "## Bluetooth", ""]
-        lines.append("- \(String(describing: bleState)) · \(String(format: "%.0f", bleRate)) reports/s · interval \(String(format: "%.1f", bleIntervalMs)) ms ± \(String(format: "%.1f", bleJitterMs))")
+        lines.append("- \(String(describing: bleState)) · \(String(format: "%.0f", bleTiming.rateHz)) reports/s · interval \(String(format: "%.1f", bleTiming.meanMs)) ms ± \(String(format: "%.1f", bleTiming.jitterMs))")
         if let c = selectedController {
             lines += ["", "## Latency (\(c.label), last 1000 reports)", "", "```", latencyText(c.latency.snapshot()), "```"]
         }
@@ -1085,13 +1183,17 @@ final class BridgeModel {
         if games.isEmpty { lines.append("- none added") }
         for g in games {
             let a = analyses[g.path]
+            if a?.verdict == .switchGame {
+                lines.append("- \(g.deletingPathExtension().lastPathComponent) · Switch game · controllers \(isSwitchGameOn(g) ? "on" : "off")")
+                continue
+            }
             let installed = GameInstaller.isInstalled(g)
             let drivers = (driverReports[g.path] ?? []).map { r in
                 "\(ControllerKind(productID: r.productID)?.shortName ?? String(format: "%04X", r.productID)): \(r.isVirtual ? "virtual" : r.usesSDLDriver ? "SDL HIDAPI" : "generic")"
             }
             lines.append("- \(g.deletingPathExtension().lastPathComponent) · \(a.map { "\($0.verdict.rawValue), \($0.engine.rawValue)" } ?? "not analyzed") · helper \(installed ? "installed" : "at launch")\(drivers.isEmpty ? "" : " · last run: " + drivers.joined(separator: ", "))")
         }
-        lines += ["", "## Log (last 15 minutes, NS2 Bridge only)", "", "```"] + Diagnostics.recentLog() + ["```", ""]
+        lines += ["", "## Log (last 15 minutes, NS2 Bridge only)", "", "```"] + log + ["```", ""]
         return Diagnostics.scrub(lines.joined(separator: "\n"))
     }
 
@@ -1112,7 +1214,7 @@ final class BridgeModel {
 
     /// Hold the controller still: averages the gyro for 3 s and stores the offset for this controller.
     func startGyroCalibration() {
-        guard let c = selectedController, c.kind.hasMotion, motionEnabled else { return }
+        guard let c = selectedController, c.lastInput?.motion != nil else { return }
         gyroCalibrator = GyroCalibrator()
         gyroCalID = c.id
         gyroCal = .measuring(until: Date().addingTimeInterval(3))
@@ -1146,50 +1248,34 @@ final class BridgeModel {
         gyroCal = .idle
     }
 
+    /// A stick as games get it: calibrated, -1 to 1, up is positive.
+    private func stick(_ n: Int, _ c: ConnectedController, _ i: ControllerInput) -> SIMD2<Double> {
+        guard n < i.sticks.count else { return .zero }
+        let v = profile(for: c).calibration(n).apply(i.sticks[n], octagonal: c.kind.octagonalGate)
+        return SIMD2(v.x, v.y)
+    }
+
+    private func switchPad(_ c: ConnectedController, _ i: ControllerInput) -> SwitchPad {
+        SwitchPad(player: c.player, kind: c.kind, pressed: i.pressed, left: stick(0, c, i),
+                  right: c.kind == .n64 ? .zero : stick(1, c, i),                    // its C buttons are buttons on a Switch
+                  motion: motionMode == .off ? nil : i.motion, sampleNanos: DispatchTime.now().uptimeNanoseconds)
+    }
+
     /// A controller as a DualShock for DSU clients. Face buttons go by position (bottom = cross).
     private func dsuPad(_ c: ConnectedController, _ i: ControllerInput) -> DSUServer.Pad {
-        var p = DSUServer.Pad()
-        let has = { (n: String) in i.pressed.contains(n) }
-        let profile = self.profile(for: c)
-        func stick(_ n: Int) -> SIMD2<Double> {
-            guard n < i.sticks.count else { return .zero }
-            let v = profile.calibration(n).apply(i.sticks[n], octagonal: c.kind.octagonalGate)
-            return SIMD2(v.x, v.y)
-        }
+        var p = DSUServer.Pad(i, left: stick(0, c, i), right: stick(1, c, i))
         p.bluetooth = c.transport == .bluetooth
         let macBytes = c.mac?.split(separator: ":").compactMap { UInt8($0, radix: 16) } ?? []
         p.mac = macBytes.count == 6 ? macBytes
             : [0x02, 0x4E, 0x53, UInt8(ControllerKind.allCases.firstIndex(of: c.kind) ?? 0), 0x00, UInt8(c.player)]
-        p.battery = i.charging ? 0xEE : i.battery > 0.9 ? 0x05 : i.battery > 0.6 ? 0x04 : i.battery > 0.3 ? 0x03 : i.battery > 0.1 ? 0x02 : 0x01
-        p.dpadUp = has("↑"); p.dpadDown = has("↓"); p.dpadLeft = has("←"); p.dpadRight = has("→")
-        p.home = has("HOME"); p.touch = has("CAPTURE")
-        p.leftStick = stick(0)
-        switch c.kind {
-        case .switch2Pro:
-            p.south = has("B"); p.east = has("A"); p.west = has("Y"); p.north = has("X")
-            p.l1 = has("L"); p.r1 = has("R"); p.l2 = has("ZL"); p.r2 = has("ZR")
-            p.l3 = has("LS"); p.r3 = has("RS"); p.share = has("−"); p.options = has("+")
-            p.rightStick = stick(1)
-            p.hasMotion = motionMode != .off              // advertise it, so emulators subscribe (Automatic)
-            p.motion = i.motion
-        case .n64:
-            p.south = has("A"); p.west = has("B")
-            p.l1 = has("L"); p.r1 = has("R"); p.l2 = has("Z"); p.r2 = has("ZR"); p.options = has("START")
-            p.rightStick = SIMD2((has("C→") ? 1 : 0) - (has("C←") ? 1 : 0), (has("C↑") ? 1 : 0) - (has("C↓") ? 1 : 0))
-        case .gameCube:
-            p.south = has("A"); p.west = has("B"); p.east = has("X"); p.north = has("Y")
-            p.l1 = has("ZL"); p.r1 = has("Z"); p.l2 = has("L"); p.r2 = has("R")
-            if i.triggers.count >= 2 { p.l2Analog = i.triggers[0]; p.r2Analog = i.triggers[1] }
-            p.options = has("START"); p.share = has("C")
-            p.rightStick = stick(1)
-        }
+        p.hasMotion = c.kind.hasMotion && motionMode != .off      // advertise it, so emulators subscribe (Automatic)
         return p
     }
 
     // MARK: - Wireless
 
     func connectWireless() { hub.ble.connect() }
-    func disconnectWireless() { hub.ble.disconnect() }
+    func disconnectWireless() { hub.controller(id: "ble")?.haptics.stopAll(forGood: true); hub.ble.disconnect() }
     func reconnectSelected() { if let c = selectedController { hub.reinitialize(c) } }
 
     // MARK: - Games
@@ -1199,9 +1285,10 @@ final class BridgeModel {
         panel.allowedContentTypes = [.application]
         panel.allowsMultipleSelection = true
         panel.directoryURL = URL(fileURLWithPath: "/Applications")
-        panel.message = "Choose SDL games or emulators to launch with controller rumble"
+        panel.message = "Choose games: SDL games, emulators, or Switch games from NX2Apple or nxnative"
         guard panel.runModal() == .OK else { return }
         for u in panel.urls where !games.contains(u) {
+            if let id = SwitchGames.titleID(of: u) { switchGameChoices[id] = nil }   // added again: automatic again
             games.append(u)
             analyze(u)
         }
@@ -1210,7 +1297,19 @@ final class BridgeModel {
     func removeGame(_ url: URL) {
         games.removeAll { $0 == url }
         analyses[url.path] = nil
+        if let id = SwitchGames.titleID(of: url) {                       // and stop loading the helper into it
+            guard !isListed(titleID: id) else { return }                 // another app of the same game uses the same file
+            do { try SwitchGames.set(titleID: id, helper: nil) } catch {
+                message = "Couldn't take NS2 Bridge out of \(SwitchGames.title(of: url))'s settings file: \(error.localizedDescription)"
+            }
+            switchGamesOn.remove(id)
+            switchGameChoices[id] = false                                // or the next scan adds it back, on
+        } else if !FileManager.default.fileExists(atPath: url.path) {    // which game it was can't be read any more
+            removeFromSwitchGames(); refreshSwitchGames()                // so: out of all of them, and back into the listed ones
+        }
     }
+
+    private func isListed(titleID: String) -> Bool { games.contains { SwitchGames.titleID(of: $0) == titleID } }
 
     func analyze(_ url: URL) {
         analyzing.insert(url.path)
@@ -1220,8 +1319,70 @@ final class BridgeModel {
                 self.analyses[url.path] = a
                 self.analyzing.remove(url.path)
                 self.refreshInstalledGameSettings()          // the engine decides the N64 mapping
+                if a.verdict == .switchGame { self.refreshSwitchGames() }
             }
         }
+    }
+
+    // MARK: Switch games
+
+    /// Folders NS2 Bridge looks in for Switch game apps (NX2Apple and nxnative put them in Applications).
+    nonisolated static var switchGameFolders: [URL] {
+        [URL(fileURLWithPath: "/Applications"), FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications")]
+    }
+
+    func isSwitchGame(_ url: URL) -> Bool { analyses[url.path]?.verdict == .switchGame }
+    func isSwitchGameOn(_ url: URL) -> Bool { SwitchGames.titleID(of: url).map(switchGamesOn.contains) ?? false }
+
+    /// Adds Switch games found in the Applications folders to the list, and makes every Switch game's settings
+    /// file match the player's choice (and point at this copy of NS2 Bridge's helper, wherever it moved).
+    /// At start, every 20 s while running (games get packed while NS2 Bridge runs), and on every change.
+    func refreshSwitchGames(_ found: [URL] = SwitchGames.discover(in: BridgeModel.switchGameFolders)) {
+        guard ScreenshotTour.folder == nil else { return }               // its list is empty on purpose: don't save it
+        guard !showWelcome else { return }                               // so after a Reset nothing comes back by itself
+        let known = Set(games.map(\.standardizedFileURL.path))
+        for g in found where !known.contains(g.standardizedFileURL.path) {
+            if let id = SwitchGames.titleID(of: g), switchGameChoices[id] == false || isListed(titleID: id) { continue }   // removed from the list, or a second app of a listed game
+            games.append(g)
+            analyses[g.path] = GameAnalyzer.analyze(g)                   // instant for a Switch game
+        }
+        let helper = Bundle.main.url(forResource: "ns2rumble", withExtension: "dylib")
+        var on: Set<String> = []
+        var failure: String?
+        for g in games {
+            guard let id = SwitchGames.titleID(of: g) else { continue }
+            if analyses[g.path]?.verdict != .switchGame { analyses[g.path] = GameAnalyzer.analyze(g) }
+            let want = (switchGameChoices[id] ?? switchGamesAutomatic) && helper != nil
+            do {
+                try SwitchGames.set(titleID: id, helper: want ? helper : nil)
+                if want { on.insert(id) }
+            } catch {
+                failure = "Couldn't update \(SwitchGames.title(of: g))'s settings file: \(error.localizedDescription)"
+                if SwitchGames.isEnabled(titleID: id) { on.insert(id) }
+            }
+        }
+        if on != switchGamesOn { switchGamesOn = on }
+        if failure != switchGameError { switchGameError = failure }
+    }
+
+    func setSwitchGame(_ url: URL, on: Bool) {
+        guard let id = SwitchGames.titleID(of: url) else { return }
+        switchGameChoices[id] = on
+        refreshSwitchGames()
+        if runningApp(url) != nil {
+            message = "Quit and reopen \(SwitchGames.title(of: url)) for the change to take effect."
+        }
+    }
+
+    private func runningApp(_ url: URL) -> NSRunningApplication? {
+        NSWorkspace.shared.runningApplications.first { $0.bundleURL.map { isGame($0, url) } ?? false }
+    }
+
+    /// Takes NS2 Bridge's block out of every Switch game's settings file (Reset everything, uninstall).
+    func removeFromSwitchGames() {
+        let root = SwitchGames.settingsFile(titleID: "-").deletingLastPathComponent().deletingLastPathComponent()
+        for id in (try? FileManager.default.contentsOfDirectory(atPath: root.path)) ?? [] { try? SwitchGames.set(titleID: id, helper: nil) }
+        switchGamesOn = []
     }
 
     // Helper installed *into* the game (fallback for games whose signing blocks launch-time helpers).
@@ -1241,13 +1402,8 @@ final class BridgeModel {
         var s = ["SDL_JOYSTICK_MFI": "0", "SDL_JOYSTICK_HIDAPI_NINTENDO_CLASSIC": "1",
                  "SDL_GAMECONTROLLERCONFIG": gameControllerConfig(for: url)]
         if xboxMode { s["NS2_XBOX_MODE"] = "1" }
-        // Stick range for controllers SDL reads through IOKit: the helper rescales so full tilt = 100%.
-        for kind in [ControllerKind.switch2Pro, .gameCube] {
-            // Games can't tell which of two identical controllers they're reading here, so use the
-            // lowest-numbered player's own profile, or the kind's default if none is connected.
-            let c = hub.controllers.filter { $0.kind == kind }.min { $0.player < $1.player }
-            let p = c.map(profile(for:)) ?? profiles.activeProfile(for: kind)
-            s[GameStickCalibration.envKey(productID: kind.productID)] = GameStickCalibration.envValue(p.sticks)
+        for kind in Self.rescaledInGames {
+            s[GameStickCalibration.envKey(productID: kind.productID)] = GameStickCalibration.envValue(gameSticks(kind))
         }
         if analyses[url.path]?.n64DriverInSDL == false {
             s["SDL_GAMECONTROLLER_IGNORE_DEVICES"] = String(format: "0x%04X/0x%04X", NS2Device.vendorID, ClassicDevice.n64)
@@ -1259,38 +1415,40 @@ final class BridgeModel {
     /// Rewrite those files whenever a setting they contain changes, so a Finder launch never runs stale.
     func refreshInstalledGameSettings() {
         for url in games where isHelperInstalled(url) {
-            guard let id = Bundle(url: url)?.bundleIdentifier else { continue }
+            guard let id = GameInstaller.info(url)?.id else { continue }
             try? GameInstaller.writeSettings(gameSettings(for: url), bundleID: id)
         }
     }
 
     func installHelper(_ url: URL) {
-        guard let a = analyses[url.path],
-              let helper = Bundle.main.url(forResource: "ns2rumble", withExtension: "dylib") else {
+        guard let helper = Bundle.main.url(forResource: "ns2rumble", withExtension: "dylib") else {
             message = "Rumble helper missing from the app bundle: rebuild with scripts/build-app.sh."
             return
         }
-        if let id = Bundle(url: url)?.bundleIdentifier, !NSRunningApplication.runningApplications(withBundleIdentifier: id).isEmpty {
+        if let id = GameInstaller.info(url)?.id, !NSRunningApplication.runningApplications(withBundleIdentifier: id).isEmpty {
             message = "Quit \(url.deletingPathExtension().lastPathComponent) first, then install."
             return
         }
-        installing.insert(url.path)
+        guard installing.insert(url.path).inserted else { return }      // a double click
         let settings = gameSettings(for: url)
         Task.detached(priority: .userInitiated) {
+            let a = GameAnalyzer.analyze(url)                      // the saved one can be from before a game update
             let result = Result { try GameInstaller.install(url, helper: helper, settings: settings,
                                                             hardened: a.hardenedRuntime,
                                                             libraryValidationDisabled: a.libraryValidationDisabled) }
             await MainActor.run {
                 self.installing.remove(url.path)
+                self.analyze(url)                                  // signed differently now; also redraws the game's buttons
                 switch result {
                 case .success: self.message = "Rumble helper installed into \(url.deletingPathExtension().lastPathComponent). Launch it any way you like; rumble works."
-                case .failure(let e): self.message = "\(e)"
+                case .failure(let e): self.message = (e as? GameInstaller.InstallError)?.description ?? e.localizedDescription
                 }
             }
         }
     }
 
     func uninstallHelper(_ url: URL) {
+        defer { analyze(url) }
         do {
             try GameInstaller.uninstall(url)
             message = "Removed the helper from \(url.deletingPathExtension().lastPathComponent); the original files are back."
@@ -1299,20 +1457,10 @@ final class BridgeModel {
         }
     }
 
-    /// Move an old "rumble-ready copy" (NS2 Bridge 0.1) to the Trash. Recoverable from the Trash.
-    func trashLegacyCopy(_ url: URL) {
-        guard let copy = GameAnalyzer.legacyCopy(of: url) else { return }
-        NSWorkspace.shared.recycle([copy]) { _, error in
-            DispatchQueue.main.async {
-                self.message = error.map { "Couldn't move it to the Trash: \($0.localizedDescription)" } ?? "Old copy moved to the Trash."
-            }
-        }
-    }
-
     /// Remember which driver a running game's SDL gave each Nintendo controller; warn about the N64 on IOKit.
     private func driverReported(_ r: GameRumbleServer.DriverReport) {
         let app = NSRunningApplication(processIdentifier: r.pid)
-        let key = app?.bundleURL.flatMap { u in games.first { $0.standardizedFileURL == u.standardizedFileURL }?.path }
+        let key = app?.bundleURL.flatMap { u in games.first { isGame(u, $0) }?.path }
             ?? app?.localizedName ?? "pid \(r.pid)"
         var list = driverReports[key] ?? []
         if let first = list.first, first.pid != r.pid { list = [] }             // a new run of the game
@@ -1327,7 +1475,7 @@ final class BridgeModel {
 
     func canLaunchWithRumble(_ url: URL) -> Bool {
         guard let a = analyses[url.path] else { return false }
-        return a.verdict == .ready || isHelperInstalled(url)
+        return a.verdict == .ready || isHelperInstalled(url) && (!a.hardenedRuntime || a.libraryValidationDisabled)      // else an update put the game's own program back
     }
 
     /// Launches the game with the matching rumble helper(s) injected, then verifies live that the
@@ -1336,15 +1484,13 @@ final class BridgeModel {
         let target = url
         let name = url.deletingPathExtension().lastPathComponent
         let installed = isHelperInstalled(url)
-        let hooks = (analyses[url.path]?.hooks).flatMap { $0.isEmpty ? nil : $0 } ?? ["ns2rumble"]
-        let paths = hooks.compactMap { Bundle.main.url(forResource: $0, withExtension: "dylib")?.path }
-        guard paths.count == hooks.count else {
+        guard let helper = Bundle.main.url(forResource: "ns2rumble", withExtension: "dylib") else {
             message = "Rumble helper missing from the app bundle — rebuild with scripts/build-app.sh."
             return
         }
-        if let id = Bundle(url: target)?.bundleIdentifier,
+        if let id = GameInstaller.info(target)?.id,
            !NSRunningApplication.runningApplications(withBundleIdentifier: id).isEmpty {
-            message = "\(name) is already running. Quit it first, then launch it from here so rumble can hook in."
+            message = "\(name) is already running. Quit it first, then launch it from here so the helper can load."
             return
         }
         let cfg = NSWorkspace.OpenConfiguration()
@@ -1352,17 +1498,16 @@ final class BridgeModel {
         var env = gameSettings(for: url)
         env["NS2_LAUNCHED"] = "1"                 // the helper then keeps these instead of re-reading the file
         if installed {
-            if let id = Bundle(url: url)?.bundleIdentifier { try? GameInstaller.writeSettings(env, bundleID: id) }
+            if let id = GameInstaller.info(url)?.id { try? GameInstaller.writeSettings(env, bundleID: id) }
         } else {
-            env["DYLD_INSERT_LIBRARIES"] = paths.joined(separator: ":")
+            env["DYLD_INSERT_LIBRARIES"] = helper.path
         }
         cfg.environment = env
         cfg.activates = true
-        gameLinkedPID = nil
         gameRumbleEvents = 0
         lastGameRumble = nil
-        session = LaunchSession(gamePath: url.path, name: name)
-        pendingLaunch = (name, Date())
+        session = LaunchSession(gamePath: url.path, name: name, rumbles: canLaunchWithRumble(url))
+        pendingLaunch = name
         NSWorkspace.shared.openApplication(at: target, configuration: cfg) { app, error in
             DispatchQueue.main.async {
                 if let error {
@@ -1374,7 +1519,7 @@ final class BridgeModel {
             }
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in
-            guard let self, let p = self.pendingLaunch, p.name == name else { return }
+            guard let self, self.pendingLaunch == name else { return }
             self.pendingLaunch = nil
             self.session?.timedOut = true
         }
@@ -1391,7 +1536,7 @@ final class BridgeModel {
         return lines.joined(separator: "\n")
     }
 
-    /// Plain launch, no helper (for games where rumble can't be forwarded).
+    /// Plain launch, no helper (for games it can't load into, or has nothing to do in).
     func launchPlain(_ url: URL) {
         NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
     }
@@ -1401,24 +1546,10 @@ final class BridgeModel {
     /// SDL games/emulators launched from the Finder/Dock inherit launchd's environment.
     /// SDL_JOYSTICK_MFI=0 lets SDL's IOKit backend claim the pad; the mapping makes it a gamepad.
     private func applySDL() {
-        SDLLoginAgent.update(sdlEnabled ? sdlEnvironment() : nil)
-        if sdlEnabled {
-            launchctl(["setenv", "SDL_JOYSTICK_MFI", "0"])
-            launchctl(["unsetenv", "SDL_JOYSTICK_HIDAPI"])         // set by 1.0 builds; only the N64 driver is needed
-            launchctl(["setenv", "SDL_JOYSTICK_HIDAPI_NINTENDO_CLASSIC", "1"])      // see gameSettings
-            launchctl(["setenv", "SDL_GAMECONTROLLERCONFIG", SDLMapping.allLines(layout: buttonLayout)])
-        } else {
-            launchctl(["unsetenv", "SDL_JOYSTICK_MFI"])
-            launchctl(["unsetenv", "SDL_JOYSTICK_HIDAPI"])
-            launchctl(["unsetenv", "SDL_JOYSTICK_HIDAPI_NINTENDO_CLASSIC"])
-            launchctl(["unsetenv", "SDL_GAMECONTROLLERCONFIG"])
-        }
-    }
-
-    /// The Finder-wide SDL settings (also restored at login by `SDLLoginAgent`).
-    private func sdlEnvironment() -> [(String, String)] {
-        [("SDL_JOYSTICK_MFI", "0"), ("SDL_JOYSTICK_HIDAPI_NINTENDO_CLASSIC", "1"),
-         ("SDL_GAMECONTROLLERCONFIG", SDLMapping.allLines(layout: buttonLayout))]
+        let env = [("SDL_JOYSTICK_MFI", "0"), ("SDL_JOYSTICK_HIDAPI_NINTENDO_CLASSIC", "1"),      // see gameSettings
+                   ("SDL_GAMECONTROLLERCONFIG", SDLMapping.allLines(layout: buttonLayout))]
+        SDLLoginAgent.update(sdlEnabled ? env : nil)                        // sets them again at login
+        for (k, v) in env { launchctl(sdlEnabled ? ["setenv", k, v] : ["unsetenv", k]) }
     }
 
     private func launchctl(_ args: [String]) {
@@ -1432,7 +1563,6 @@ final class BridgeModel {
     func setLaunchAtLogin(_ on: Bool) {
         do {
             if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
-            message = nil
         } catch {
             message = "Launch at login: \(error.localizedDescription)"
         }
@@ -1442,6 +1572,7 @@ final class BridgeModel {
     // MARK: - Persistence
 
     private func save<T: Encodable>(_ key: String, _ v: T) {
+        guard ScreenshotTour.folder == nil else { return }
         UserDefaults.standard.set(try? JSONEncoder().encode(v), forKey: key)
     }
 

@@ -99,7 +99,6 @@ struct BatteryPane: View {
                 let cols = Array(repeating: GridItem(.flexible(), alignment: .leading), count: 3)
                 LazyVGrid(columns: cols, alignment: .leading, spacing: 10) {
                     stat("Cell voltage", r?.millivolts.map { "\($0) mV" } ?? "not reported")
-                    stat("Controller's own level", r.map { levelText($0.level) } ?? "—")
                     stat("Estimated charge cycles", rec.map { String(format: "%.2f", $0.cycles) } ?? "—")
                     stat("Highest voltage seen", rec?.maxMillivolts.map { "\($0) mV" } ?? "—")
                     stat("Lowest voltage seen", rec?.minMillivolts.map { "\($0) mV" } ?? "—")
@@ -155,13 +154,14 @@ struct BatteryPane: View {
             GroupBox {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("Battery life test").font(.headline)
-                    Text("Play wirelessly (not charging) for at least 5 minutes; NS2 Bridge measures the drain and projects how long a full charge lasts. The rumble option adds a steady gentle vibration to measure the worst case.")
+                    Text("Play wirelessly (not charging) for at least 30 minutes, better for hours; NS2 Bridge measures the drain and projects how long a full charge lasts. The rumble option adds a steady gentle vibration to measure the worst case.")
                         .font(.caption).foregroundStyle(.secondary)
                     if let t = model.lifeTest {
                         HStack {
                             ProgressView().controlSize(.small)
-                            Text("Running for \(Int(Date().timeIntervalSince(t.start) / 60)) min\(t.withRumble ? " · with rumble" : "")")
+                            Text("\(Int(model.lifeTestMinutes)) min on battery so far\(t.withRumble ? " · with rumble" : "")")
                             Spacer()
+                            Button("Cancel") { model.cancelLifeTest() }
                             Button("Stop and measure") { model.stopLifeTest() }.buttonStyle(.borderedProminent)
                         }
                     } else {
@@ -230,10 +230,6 @@ struct BatteryPane: View {
         if r.charging { return "Charging" }
         if r.externalPower { return "Plugged in · full" }
         return "On battery"
-    }
-
-    private func levelText(_ l: Double) -> String {
-        model.selectedKind.isSwitch2Family ? "\(Int((l * 9).rounded())) of 9" : "\(Int((l * 4).rounded())) of 4"
     }
 
     private func hours(_ s: Double) -> String { s < 3600 ? "\(Int(s / 60)) min" : String(format: "%.1f h", s / 3600) }

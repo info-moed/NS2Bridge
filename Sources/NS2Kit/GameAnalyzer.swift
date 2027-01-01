@@ -5,9 +5,11 @@ public struct GameAnalysis: Codable, Equatable, Sendable {
     public enum Verdict: String, Codable, Sendable {
         case ready           // helper can load and the game calls SDL rumble
         case needsInstall    // game calls SDL rumble, but the hardened runtime blocks launch-time helpers → install into the game
+        case cantInstall     // as needsInstall, but there is no SDL library the helper can be attached to
         case staticSDL       // SDL is compiled into the game — calls can't be intercepted
         case hapticOnly      // game only uses SDL's haptic API (not hooked yet)
         case noRumbleCalls   // no SDL rumble calls found anywhere in the bundle
+        case switchGame      // a Switch game on nxnative's engine (NX2Apple, nxnative): see SwitchGames
         case notAnApp
     }
 
@@ -18,7 +20,6 @@ public struct GameAnalysis: Codable, Equatable, Sendable {
     public var hardenedRuntime = false
     public var dyldEnvAllowed = false
     public var libraryValidationDisabled = false
-    public var architectures: [String] = []
     /// Game engine family, when recognizable: drives the NSO N64 button layout.
     public var engine: Engine = .unknown
     /// SDL3 does the joystick work (native SDL3, or SDL2 through sdl2-compat): joystick layouts follow
@@ -37,16 +38,22 @@ public struct GameAnalysis: Codable, Equatable, Sendable {
     }
     public var findings: [String] = []
 
-    /// Helper to inject (one helper handles SDL2 and SDL3).
-    public var hooks: [String] { (sdl2Calls.isEmpty && sdl3Calls.isEmpty) ? [] : ["ns2rumble"] }
+    /// macOS lets a helper load into this build at launch.
+    var loadsHelper: Bool { !hardenedRuntime || dyldEnvAllowed && libraryValidationDisabled }
+    /// SDL, but no rumble to forward: the helper still brings Bluetooth controllers and calibrated sticks.
+    public var needsHelperWithoutRumble: Bool {
+        (verdict == .noRumbleCalls || verdict == .hapticOnly) && n64DriverInSDL != nil && loadsHelper
+    }
 
     public var headline: String {
         switch verdict {
         case .ready: return "Ready — rumble can be forwarded"
         case .needsInstall: return "Install the rumble helper into this game (macOS blocks launch-time helpers for this build)"
+        case .cantInstall: return "Not supported — macOS blocks launch-time helpers for this build, and none can be installed"
         case .staticSDL: return "Not supported — SDL is built into the game"
         case .hapticOnly: return "Not supported yet — uses SDL's haptic API"
         case .noRumbleCalls: return "No SDL rumble calls found"
+        case .switchGame: return "Switch game: NS2 Bridge's controllers, gyro and HD rumble"
         case .notAnApp: return "Not an app bundle"
         }
     }
@@ -58,19 +65,20 @@ public enum GameAnalyzer {
     static let haptic = ["_SDL_HapticRumblePlay", "_SDL_HapticRunEffect"]
 
     public static func analyze(_ app: URL) -> GameAnalysis {
-        guard let bundle = Bundle(url: app), let exe = bundle.executableURL else {
+        if let id = SwitchGames.titleID(of: app) {
+            return GameAnalysis(verdict: .switchGame, findings: [
+                "Switch game on nxnative's engine (Contents/MacOS/dmhost), title ID \(id)",
+                "Controllers: the helper loads through the game's settings file, \(SwitchGames.settingsFile(titleID: id).path.replacingOccurrences(of: NSHomeDirectory(), with: "~"))",
+            ])
+        }
+        guard let exe = GameInstaller.info(app)?.program else {
             return GameAnalysis(verdict: .notAnApp)
         }
         var a = GameAnalysis(verdict: .noRumbleCalls)
 
-        // Architectures (the helper is universal, but note Intel-only games).
-        let lipo = run("/usr/bin/lipo", ["-archs", exe.path]).trimmingCharacters(in: .whitespacesAndNewlines)
-        a.architectures = lipo.split(separator: " ").map(String.init)
-        let arch = a.architectures.contains("arm64") ? "arm64" : (a.architectures.first ?? "arm64")
-
         // Code signature: hardened runtime strips DYLD_* unless allow-dyld-environment-variables is granted.
         let cs = run("/usr/bin/codesign", ["-dv", "--verbose=2", app.path])
-        a.hardenedRuntime = cs.contains("(runtime)") || cs.range(of: #"flags=0x\w*1\d{4}\("#, options: .regularExpression) != nil
+        a.hardenedRuntime = cs.range(of: #"flags=\S*(runtime|library-validation)"#, options: .regularExpression) != nil
         let ents = run("/usr/bin/codesign", ["-d", "--entitlements", "-", "--xml", app.path])
         a.dyldEnvAllowed = ents.contains("com.apple.security.cs.allow-dyld-environment-variables")
         a.libraryValidationDisabled = ents.contains("com.apple.security.cs.disable-library-validation")
@@ -87,15 +95,13 @@ public enum GameAnalyzer {
         let exePath = exe.resolvingSymlinksInPath().standardizedFileURL.path
         for file in machOFiles(in: app) {
             let isMain = file.resolvingSymlinksInPath().standardizedFileURL.path == exePath
-            let out = run("/usr/bin/nm", ["-m", "-arch", arch, file.path])
+            let symbols = MachOPatcher.symbols(file)
             if isMain {
-                if out.contains("__ZN4Ship") { a.engine = .libultraship }
-                else if out.contains("ultramodern") || out.contains("recomp") { a.engine = .n64recomp }
+                if symbols.contains(where: { $0.name.contains("__ZN4Ship") }) { a.engine = .libultraship }
+                else if symbols.contains(where: { $0.name.contains("ultramodern") }) { a.engine = .n64recomp }
             }
             let name = file.lastPathComponent
-            for line in out.split(separator: "\n") {
-                let undefined = line.contains("(undefined)")
-                guard let sym = line.split(separator: " ").first(where: { $0.hasPrefix("_SDL_") }).map(String.init) else { continue }
+            for (sym, undefined) in symbols {
                 if sdl2Rumble.contains(sym) {
                     if undefined { a.sdl2Calls.append("\(sym.dropFirst()) in \(name)") }
                     else if isMain { staticDefs.append(String(sym.dropFirst())) }
@@ -120,8 +126,9 @@ public enum GameAnalyzer {
         if a.engine != .unknown { a.findings.append("Engine: \(a.engine.rawValue) — N64 controller buttons are laid out for it.") }
         if !staticDefs.isEmpty { a.findings.append("SDL is compiled into the game binary (\(staticDefs.joined(separator: ", ")))") }
 
-        if !a.hooks.isEmpty {
-            a.verdict = (a.hardenedRuntime && !a.dyldEnvAllowed) ? .needsInstall : .ready
+        if !a.sdl2Calls.isEmpty || !a.sdl3Calls.isEmpty {
+            a.verdict = a.loadsHelper ? .ready : .needsInstall
+            if a.verdict == .needsInstall, let why = GameInstaller.blocker(app) { a.verdict = .cantInstall; a.findings.append("\(why)") }
         } else if !staticDefs.isEmpty {
             a.verdict = .staticSDL
         } else if !a.hapticCalls.isEmpty {
@@ -166,13 +173,6 @@ public enum GameAnalyzer {
         if a.changesControllerDrivers == true {
             a.findings.append("The game changes SDL's controller drivers itself. NS2 Bridge keeps the N64 driver on: fully with the helper (Play with rumble, or installed), and against most games from Finder too.")
         }
-    }
-
-    /// Location of a "rumble-ready copy" made by NS2 Bridge 0.1 (superseded by installing into the game).
-    public static func legacyCopy(of app: URL) -> URL? {
-        let u = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Applications/NS2 Bridge Games").appendingPathComponent(app.lastPathComponent)
-        return FileManager.default.fileExists(atPath: u.path) ? u : nil
     }
 
     // MARK: - Helpers

@@ -13,13 +13,13 @@ public final class CaptureWriter {
         handle.seekToEndOfFile()
     }
 
-    public func append(_ report: [UInt8]) {
+    public func append(_ report: [UInt8]) throws {
         let ms = UInt32(truncatingIfNeeded: (DispatchTime.now().uptimeNanoseconds - start) / 1_000_000)
         var d = Data()
         withUnsafeBytes(of: ms.littleEndian) { d.append(contentsOf: $0) }
         withUnsafeBytes(of: UInt16(report.count).littleEndian) { d.append(contentsOf: $0) }
         d.append(contentsOf: report)
-        handle.write(d)
+        try handle.write(contentsOf: d)
         count += 1
     }
 

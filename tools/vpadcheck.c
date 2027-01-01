@@ -1,6 +1,6 @@
 // vpadcheck: hands-off check that a game's own SDL sees a Bluetooth controller through NS2 Bridge's helper.
 //
-// Built and run by scripts/vpad-check.sh, linked against the game's SDL the way the game links it, with the
+// Built and run by scripts/sdl-check.sh --vpad, linked against the game's SDL the way the game links it, with the
 // helper injected. Needs NS2 Bridge running with a Switch 2 controller connected over Bluetooth. For a few
 // seconds it lists the gamepads SDL sees and, for NS2 Bridge's virtual gamepad (GUID byte 14 = 'v'), prints
 // its sticks, triggers, buttons and, if the SDL supports it, gyro and accelerometer.
@@ -91,7 +91,7 @@ int main(int argc, char **argv) {
             ax[i] = SDL_GameControllerGetAxis(pad, i);
 #endif
         }
-        for (int b = 0; b < 16; b++) {
+        for (int b = 0; b < 18; b++) {
 #if SDL_MAJOR == 3
             if (SDL_GetGamepadButton(pad, b) & 0xFF) buttons |= 1u << b;
 #else

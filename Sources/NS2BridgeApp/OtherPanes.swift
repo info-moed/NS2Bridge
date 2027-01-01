@@ -85,7 +85,7 @@ struct DiagnosticsPane: View {
             HStack(spacing: 16) {
                 Stat(title: "Status", value: model.isConnected ? "Streaming" : "—")
                 Stat(title: "Report rate", value: "\(model.rate) Hz",
-                     warn: model.isConnected && Double(model.rate) < 800 / model.selectedKind.usbIntervalMs)
+                     warn: model.isConnected && Double(model.rate) < 800 / (model.selected?.id == "ble" ? model.bluetoothExpectedMs : model.selectedKind.usbIntervalMs))
                 Stat(title: "Battery", value: model.input.map { "\(Int(($0.battery * 100).rounded()))%" } ?? "—")
                 Stat(title: "Power", value: model.input.map { $0.charging ? "Charging" : ($0.externalPower ? "USB" : "Battery") } ?? "—")
                 Stat(title: "Controller", value: model.selected?.label ?? "—")
@@ -187,7 +187,7 @@ struct SetupPane: View {
                     }
                     Text("Most Mac emulators and ports (RetroArch, Dolphin, Ares, recompiled N64 games…) read controllers through SDL. This tells SDL how to read the Switch 2 Pro and GameCube controllers, and keeps SDL's own N64 driver on even in games that switch it off. Applies to apps you open after turning it on — quit and reopen any that are already running.")
                         .font(.caption).foregroundStyle(.secondary)
-                    Text("Note: this also makes SDL skip Apple's controller framework for all pads, and replaces any SDL_GAMECONTROLLERCONFIG, SDL_JOYSTICK_HIDAPI or SDL_JOYSTICK_HIDAPI_NINTENDO_CLASSIC you set yourself.")
+                    Text("Note: this also makes SDL skip Apple's controller framework for all pads, and replaces any SDL_GAMECONTROLLERCONFIG or SDL_JOYSTICK_HIDAPI_NINTENDO_CLASSIC you set yourself.")
                         .font(.caption).foregroundStyle(.secondary)
                     Button("Copy SDL mapping") { model.copySDLMapping() }.padding(.top, 2)
                 }
@@ -272,7 +272,7 @@ struct SetupPane: View {
             GroupBox {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Start over").font(.headline)
-                    Text("macOS keeps an app's settings when you delete it. Reset removes everything NS2 Bridge set up, as if it had never been installed, then opens the welcome guide.")
+                    Text("macOS keeps an app's settings when you delete it. Reset removes everything NS2 Bridge set up, then opens the welcome guide. Only the backup of a game it didn't restore stays (one that was updated since, or isn't there).")
                         .font(.caption).foregroundStyle(.secondary)
                     Button("Reset NS2 Bridge…", role: .destructive) { confirmReset = true }
                 }

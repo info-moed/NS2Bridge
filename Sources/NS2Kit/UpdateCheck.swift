@@ -6,8 +6,6 @@ public enum UpdateCheck {
     public struct Release: Equatable, Sendable {
         public var version: String          // "1.2.0"
         public var page: URL                // the release page
-        public var notes: String            // release notes (Markdown)
-        public var download: URL?           // the versioned zip, if present
     }
 
     public static let latestURL = URL(string: "https://api.github.com/repos/info-moed/NS2Bridge/releases/latest")!
@@ -25,16 +23,12 @@ public enum UpdateCheck {
         return false
     }
 
-    /// The latest release from GitHub's JSON (`tag_name`, `html_url`, `body`, `assets`).
+    /// The latest release from GitHub's JSON (`tag_name`, `html_url`).
     public static func parse(_ data: Data) -> Release? {
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let tag = json["tag_name"] as? String,
               let page = (json["html_url"] as? String).flatMap(URL.init(string:)) else { return nil }
-        let version = tag.hasPrefix("v") ? String(tag.dropFirst()) : tag
-        let assets = json["assets"] as? [[String: Any]] ?? []
-        let zip = assets.first { ($0["name"] as? String) == "NS2Bridge-\(version)-macOS.zip" }
-        return Release(version: version, page: page, notes: json["body"] as? String ?? "",
-                       download: (zip?["browser_download_url"] as? String).flatMap(URL.init(string:)))
+        return Release(version: tag.hasPrefix("v") ? String(tag.dropFirst()) : tag, page: page)
     }
 
     public static func fetchLatest() async throws -> Release? {
