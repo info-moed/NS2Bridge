@@ -38,7 +38,7 @@ mkdir -p "$WORK/Check.app/Contents/MacOS"
 ln -s "$FW" "$WORK/Check.app/Contents/Frameworks"
 cc -O1 -DSDL_MAJOR="$MAJOR" "tools/$CHECK.c" "$LIB" -rpath @executable_path/../Frameworks \
    -o "$WORK/Check.app/Contents/MacOS/$CHECK"
-echo "SDL: $LIB (SDL$MAJOR API) · helper: $(strings -a "$HELPER" | grep -m1 NS2RUMBLE_VERSION)"
+echo "SDL: $LIB (SDL$MAJOR API) · helper: $(grep -m1 NS2RUMBLE_VERSION < <(strings -a "$HELPER"))"
 
 if [ $CHECK = vpadcheck ]; then
     NS2_LAUNCHED=1 DYLD_INSERT_LIBRARIES="$PWD/$HELPER" "$WORK/Check.app/Contents/MacOS/vpadcheck" "$SECS"
